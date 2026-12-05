@@ -722,6 +722,15 @@ final liveChannelsProvider =
           ref.watch(deviceServicesProvider(reg)).live.listLiveChannels(),
     );
 
+/// A PIXELA tuner's live bands and channels (design sections
+/// 5 / 8.4): the counterpart of [liveChannelsProvider] for
+/// the unified TV tab.
+final pixelaLiveChannelsProvider =
+    FutureProvider.family<List<LiveBand>, RegisteredPixela>(
+      (ref, reg) =>
+          ref.watch(pixelaLiveCatalogProvider(reg)).listLiveChannels(),
+    );
+
 /// Recorded-title counts (current / maximum).
 class TitleCounts {
   const TitleCounts(this.count, this.max);
