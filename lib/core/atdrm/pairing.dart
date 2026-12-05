@@ -246,10 +246,21 @@ class PixelaPairingService {
     );
   }
 
-  Future<void> registClientId(Uri controlUrl, List<int> clientId) async {
-    await _call(controlUrl, 'X_RegistClientID', {
+  /// X_RegistClientID: the device answers with its own
+  /// (Res, Clnum) out-arguments — Res < 1 means the registration
+  /// was refused (the client table can be full). Measured on the
+  /// real device 2026-12-05: a refused registration still returns
+  /// HTTP 200, and only the following X_VerifyClientID showed
+  /// Res=0, so the regist reply itself must be read.
+  Future<({int res, int clnum})> registClientId(
+      Uri controlUrl, List<int> clientId) async {
+    final values = await _call(controlUrl, 'X_RegistClientID', {
       'Clid': atdrmBytesToHex(clientId).toUpperCase(),
     });
+    return (
+      res: int.tryParse(values['Res'] ?? '') ?? 0,
+      clnum: int.tryParse(values['Clnum'] ?? '') ?? 0,
+    );
   }
 
   Future<String> _pairingCall(Uri controlUrl, String action, String request) async {
@@ -286,11 +297,17 @@ class PixelaPairingService {
     final value =
         ByteData.sublistView(valueBytes).getUint32(0, Endian.big);
     final ids = createClientIdUid(keys, kCaller, rand: _rand);
-    await registClientId(controlUrl, ids.clientId);
+    final reg = await registClientId(controlUrl, ids.clientId);
+    if (reg.res < 1) {
+      throw NasneError.parse('atdrm:X_RegistClientID',
+          cause: 'registration refused '
+              '(regist Res=${reg.res}, Clnum=${reg.clnum})');
+    }
     final check = await verifyClientId(controlUrl, ids.clientId);
     if (check.res < 1) {
       throw NasneError.parse('atdrm:X_VerifyClientID',
-          cause: 'registration did not take (Res=${check.res})');
+          cause: 'registration did not take '
+              '(verify Res=${check.res}, Clnum=${check.clnum})');
     }
     AtdrmException? lastError;
     for (final swapped in [false, true]) {
