@@ -285,6 +285,44 @@ class NoDeviceView extends StatelessWidget {
   }
 }
 
+/// Shown on a tab the selected device does not offer
+/// (design section 8.4): a PIXELA tuner has no schedules,
+/// recordings or programme guide in this phase, so those
+/// tabs point at live viewing instead.
+class UnsupportedDeviceView extends StatelessWidget {
+  const UnsupportedDeviceView({super.key, required this.onWatchLive});
+
+  final VoidCallback onWatchLive;
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.tv_outlined, size: 48),
+            const SizedBox(height: 16),
+            const Text('このデバイスでは利用できません'),
+            const SizedBox(height: 8),
+            const Text(
+              '選択中の PIXELA チューナーは、この機能に対応していません。ライブ視聴は TV視聴タブから利用できます。',
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 16),
+            FilledButton.icon(
+              onPressed: onWatchLive,
+              icon: const Icon(Icons.live_tv),
+              label: const Text('TV視聴を開く'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 /// Dismisses the software keyboard when a tap lands outside
 /// the focused text field (plan 54). The app wraps its whole
 /// UI in this (see main.dart): the field screens had no

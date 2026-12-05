@@ -12,6 +12,7 @@ import '../app/state.dart';
 import '../core/core.dart';
 import 'format.dart';
 import 'home_assistant_overlay.dart';
+import 'pixela_device_screen.dart';
 import 'rec_ng_dismissal.dart';
 import 'tv_focus.dart';
 import 'widgets.dart';
@@ -45,6 +46,17 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   Widget build(BuildContext context) {
     final registrations = ref.watch(registrationsProvider);
     final selected = ref.watch(selectedRegistrationProvider);
+
+    // A selected PIXELA tuner gets its own home (design
+    // section 8.4): the status list below is nasne WebAPI
+    // state a tuner does not have.
+    final device = ref.watch(selectedDeviceProvider);
+    if (device is SelectedPixelaDevice) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('torne mobile HB')),
+        body: PixelaHomeBody(registration: device.registration),
+      );
+    }
 
     return Scaffold(
       appBar: AppBar(

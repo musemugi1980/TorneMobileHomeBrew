@@ -33,7 +33,22 @@ class _SchedulesScreenState extends ConsumerState<SchedulesScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final reg = ref.watch(selectedRegistrationProvider);
+    // A selected PIXELA tuner has no schedules (design
+    // section 8.4).
+    final device = ref.watch(selectedDeviceProvider);
+    if (device is SelectedPixelaDevice) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('予約')),
+        body: UnsupportedDeviceView(
+          onWatchLive: () =>
+              ref.read(tabIndexProvider.notifier).select(AppTabs.live),
+        ),
+      );
+    }
+    final reg = switch (device) {
+      SelectedNasneDevice(:final registration) => registration,
+      _ => null,
+    };
     return Scaffold(
       appBar: AppBar(
         title: const Text('予約'),
