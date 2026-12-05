@@ -45,6 +45,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   List<NasneDevice>? _found;
   String? _searchError;
   bool _registering = false;
+  bool _searchingPixela = false;
+  List<NasneDevice>? _foundPixela;
+  String? _pixelaSearchError;
+  bool _registeringPixela = false;
+  final _manualPixelaHost = TextEditingController();
   bool _sharingLogs = false;
   bool _openingLogFolder = false;
   bool _exportingLogs = false;
@@ -53,6 +58,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   @override
   void dispose() {
     _manualHost.dispose();
+    _manualPixelaHost.dispose();
     super.dispose();
   }
 
@@ -60,6 +66,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   Widget build(BuildContext context) {
     final registrations = ref.watch(registrationsProvider);
     final selected = ref.watch(selectedRegistrationProvider);
+    final pixelaRegistrations = ref.watch(pixelaRegistrationsProvider);
+    final selectedPixela = ref.watch(selectedPixelaProvider);
     final debugSettings = ref.watch(debugSettingsProvider);
     final storeDir = ref.watch(storeDirectoryProvider);
     return Scaffold(
@@ -341,6 +349,113 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           ),
           const Divider(),
           _sectionTitle(context, 'PIXELA チューナー'),
+          pixelaRegistrations.when(
+            loading: () => const Padding(
+              padding: EdgeInsets.all(24),
+              child: Center(child: CircularProgressIndicator()),
+            ),
+            error: (e, _) => Padding(
+              padding: const EdgeInsets.all(16),
+              child: Text(userMessageForError(e)),
+            ),
+            data: (list) => Column(
+              children: [
+                if (list.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.all(16),
+                    child: Text('登録済みの PIXELA チューナーはありません。下の「探す」か手動登録で追加してください。'),
+                  ),
+                for (final reg in list)
+                  ListTile(
+                    onTap: selectedPixela?.host == reg.host
+                        ? null
+                        : () => _onPixelaRegistrationAction('select', reg),
+                    leading: Icon(
+                      selectedPixela?.host == reg.host
+                          ? Icons.radio_button_checked
+                          : Icons.radio_button_unchecked,
+                    ),
+                    title: Text(reg.friendlyName),
+                    subtitle: Text('${reg.host}\n${reg.modelName}'),
+                    isThreeLine: true,
+                    trailing: PopupMenuButton<String>(
+                      onSelected: (action) =>
+                          _onPixelaRegistrationAction(action, reg),
+                      itemBuilder: (context) => [
+                        if (selectedPixela?.host != reg.host)
+                          const PopupMenuItem(
+                            value: 'select',
+                            child: Text('このチューナーを使う'),
+                          ),
+                        const PopupMenuItem(
+                          value: 'verify',
+                          child: Text('登録を検証'),
+                        ),
+                        const PopupMenuItem(
+                          value: 'remove',
+                          child: Text('登録を解除'),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                FilledButton.icon(
+                  onPressed: _searchingPixela ? null : _discoverPixela,
+                  icon: const Icon(Icons.search),
+                  label: Text(
+                      _searchingPixela ? '検索中…' : 'LAN 内の PIXELA チューナーを探す'),
+                ),
+                if (_pixelaSearchError != null) ...[
+                  const SizedBox(height: 8),
+                  Text(_pixelaSearchError!),
+                ],
+                if (_foundPixela != null) ...[
+                  const SizedBox(height: 8),
+                  if (_foundPixela!.isEmpty)
+                    const Text('見つかりませんでした。')
+                  else
+                    for (final device in _foundPixela!)
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: const Icon(Icons.tv_outlined),
+                        title: Text(device.friendlyName),
+                        subtitle: Text('${device.host}\n${device.modelName}'),
+                        isThreeLine: true,
+                        trailing: FilledButton.tonal(
+                          onPressed: _registeringPixela
+                              ? null
+                              : () => _registerPixelaDevice(device),
+                          child: const Text('登録'),
+                        ),
+                      ),
+                ],
+                const SizedBox(height: 16),
+                AppTextField(
+                  controller: _manualPixelaHost,
+                  decoration: const InputDecoration(
+                    labelText: '手動登録 (IP アドレス / ホスト名)',
+                    hintText: '192.168.11.130',
+                  ),
+                  keyboardType: TextInputType.url,
+                  textInputAction: TextInputAction.done,
+                  onSubmitted: (_) => FocusScope.of(context).unfocus(),
+                ),
+                const SizedBox(height: 8),
+                FilledButton.icon(
+                  onPressed: _registeringPixela ? null : _registerPixelaManual,
+                  icon: const Icon(Icons.add),
+                  label: const Text('登録'),
+                ),
+              ],
+            ),
+          ),
           ListTile(
             title: const Text('PIXELA 資格情報'),
             subtitle: Text(
@@ -685,6 +800,108 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         await ref.read(registrationsProvider.notifier).remove(reg.host);
         if (ref.read(selectedHostProvider) == reg.host) {
           await ref.read(selectedHostProvider.notifier).select(null);
+        }
+        if (!mounted) return;
+        showSnack(context, '登録を解除しました');
+    }
+  }
+
+  Future<void> _discoverPixela() async {
+    setState(() {
+      _searchingPixela = true;
+      _pixelaSearchError = null;
+    });
+    try {
+      final found =
+          await ref.read(pixelaDiscoveryServiceProvider).discoverPixela();
+      if (!mounted) return;
+      setState(() {
+        _searchingPixela = false;
+        _foundPixela = found;
+      });
+    } on NasneError catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _searchingPixela = false;
+        _pixelaSearchError = userMessageForError(e);
+      });
+    }
+  }
+
+  Future<void> _registerPixelaDevice(NasneDevice device) async {
+    setState(() => _registeringPixela = true);
+    try {
+      final registration =
+          await ref.read(pixelaRegistrationServiceProvider).register(device);
+      await ref.read(pixelaRegistrationsProvider.notifier).add(registration);
+      await ref
+          .read(selectedPixelaHostProvider.notifier)
+          .select(registration.host);
+      if (!mounted) return;
+      showSnack(context, '登録しました: ${registration.host}');
+    } on NasneError catch (e) {
+      if (!mounted) return;
+      showSnack(context, userMessageForError(e));
+    } finally {
+      if (mounted) setState(() => _registeringPixela = false);
+    }
+  }
+
+  Future<void> _registerPixelaManual() async {
+    FocusScope.of(context).unfocus();
+    final host = _manualPixelaHost.text.trim();
+    if (host.isEmpty) {
+      showSnack(context, 'アドレスを入力してください');
+      return;
+    }
+    setState(() => _registeringPixela = true);
+    try {
+      // Measured path only (design section 2.2): when the
+      // description does not answer there is no fallback form.
+      final device = await ref
+          .read(pixelaDiscoveryServiceProvider)
+          .describe(SoapPixelaRegistrationService.descriptionUrl(host));
+      if (!mounted) return;
+      setState(() => _registeringPixela = false);
+      await _registerPixelaDevice(device);
+    } on NasneError catch (e) {
+      if (!mounted) return;
+      setState(() => _registeringPixela = false);
+      showSnack(context, userMessageForError(e));
+    }
+  }
+
+  Future<void> _onPixelaRegistrationAction(
+      String action, RegisteredPixela reg) async {
+    switch (action) {
+      case 'select':
+        await ref.read(selectedPixelaHostProvider.notifier).select(reg.host);
+      case 'verify':
+        try {
+          final ok =
+              await ref.read(pixelaRegistrationServiceProvider).verify(reg);
+          if (!mounted) return;
+          showSnack(
+            context,
+            ok ? '検証 OK: ${reg.host}' : '検証に失敗しました: ${reg.host}',
+          );
+        } on NasneError catch (e) {
+          if (!mounted) return;
+          showSnack(context, userMessageForError(e));
+        }
+      case 'remove':
+        final ok = await confirmDialog(
+          context,
+          title: '登録を解除',
+          message: '${reg.friendlyName} (${reg.host}) の登録を解除しますか？',
+          confirmLabel: '解除',
+        );
+        if (!ok) return;
+        await ref
+            .read(pixelaRegistrationsProvider.notifier)
+            .remove(reg.udn.isNotEmpty ? reg.udn : reg.host);
+        if (ref.read(selectedPixelaHostProvider) == reg.host) {
+          await ref.read(selectedPixelaHostProvider.notifier).select(null);
         }
         if (!mounted) return;
         showSnack(context, '登録を解除しました');
