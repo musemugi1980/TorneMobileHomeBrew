@@ -21,6 +21,7 @@ import '../core/core.dart';
 import 'antenna_monitor_screen.dart';
 import 'app_icon_screen.dart';
 import 'dtcp_credential_screen.dart';
+import 'pixela_credential_screen.dart';
 import 'epg_hidden_genres_screen.dart';
 import 'epg_reserved_style.dart';
 import 'error_messages.dart';
@@ -335,6 +336,28 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               context,
               MaterialPageRoute<void>(
                 builder: (_) => const DtcpCredentialScreen(),
+              ),
+            ),
+          ),
+          const Divider(),
+          _sectionTitle(context, 'PIXELA チューナー'),
+          ListTile(
+            title: const Text('PIXELA 資格情報'),
+            subtitle: Text(
+              ref
+                  .watch(atdrmKeysPresentProvider)
+                  .when(
+                    data: (present) =>
+                        present ? 'インポート済み' : '未インポート (ライブ視聴には資格情報が必要です)',
+                    loading: () => '確認中…',
+                    error: (_, _) => '読み込みエラー',
+                  ),
+            ),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute<void>(
+                builder: (_) => const PixelaCredentialScreen(),
               ),
             ),
           ),

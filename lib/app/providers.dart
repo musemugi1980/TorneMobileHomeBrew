@@ -179,6 +179,22 @@ final credentialSummaryProvider = FutureProvider<CredentialSummary?>((
   return credentials == null ? null : CredentialSummary.of(credentials);
 });
 
+/// The PIXELA credential vault. Independent of the DTCP-IP pair:
+/// importing or deleting one never touches the other. The pair
+/// itself is read only by the pairing / playback code; the UI
+/// uses the presence provider below.
+final atdrmKeyStoreProvider = Provider<AtdrmKeyStore>(
+  (ref) => SecureAtdrmKeyStore(),
+);
+
+/// Whether a PIXELA credential pair has been imported, for the
+/// settings UI. Invalidated after import / delete. (There is no
+/// summary object: unlike a DTLA certificate, an atDRM pair has
+/// no non-sensitive identifier worth showing.)
+final atdrmKeysPresentProvider = FutureProvider<bool>((ref) async {
+  return await ref.watch(atdrmKeyStoreProvider).load() != null;
+});
+
 /// Whether the programme guide shows subchannels (plan 25;
 /// default off), persisted in the key-value store.
 class ShowSubchannelsNotifier extends Notifier<bool> {
