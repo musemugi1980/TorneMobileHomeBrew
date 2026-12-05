@@ -85,13 +85,28 @@ class AtdrmProxy {
     StreamSubscription<Uint8List>? subscription;
     var plainBytes = 0;
     var nextPlainMark = 1 << 20;
+    // TS sync check over the decrypted stream (188-byte packets
+    // starting with 0x47): the correctness proof the stream
+    // probe used on the real device (704/704 packets synced).
+    final syncTail = BytesBuilder();
+    var syncPackets = 0;
+    var syncOk = 0;
 
     void addPlain(Uint8List pt) {
       plain.add(pt);
       plainBytes += pt.length;
+      syncTail.add(pt);
+      final all = syncTail.takeBytes();
+      final whole = all.length ~/ 188 * 188;
+      for (var off = 0; off < whole; off += 188) {
+        syncPackets++;
+        if (all[off] == 0x47) syncOk++;
+      }
+      if (whole < all.length) syncTail.add(all.sublist(whole));
       if (plainBytes >= nextPlainMark) {
         diag(DiagCategory.playback,
-            'atdrm proxy: $plainBytes plain bytes decrypted');
+            'atdrm proxy: $plainBytes plain bytes decrypted, '
+            'TS sync $syncOk/$syncPackets packets');
         nextPlainMark += 1 << 20;
       }
     }
