@@ -78,6 +78,10 @@ class _Device {
   String? tunedWave;
   String? tunedFrequency;
 
+  /// X_GetOfdmTunerInfo faults (501) this many times before it
+  /// answers — the real device does this right after tuning.
+  int ofdmFaultsLeft = 0;
+
   String _respond(List<int> rClient, List<int> plainData) {
     final rDev = _rand(16);
     final iv = _rand(16);
@@ -161,6 +165,21 @@ class _Device {
       return envelope(ctrl, 'X_SetTuning', '');
     }
     if (body.contains('X_GetOfdmTunerInfo')) {
+      if (ofdmFaultsLeft > 0) {
+        ofdmFaultsLeft--;
+        return http.Response.bytes(
+          utf8.encode('<?xml version="1.0"?>'
+              '<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">'
+              '<s:Body><s:Fault><faultcode>s:Client</faultcode>'
+              '<faultstring>UPnPError</faultstring><detail>'
+              '<UPnPError xmlns="urn:schemas-upnp-org:control-1-0">'
+              '<errorCode>501</errorCode>'
+              '<errorDescription>Action Failed</errorDescription>'
+              '</UPnPError></detail></s:Fault></s:Body></s:Envelope>'),
+          500,
+          headers: {'content-type': 'text/xml; charset="utf-8"'},
+        );
+      }
       return envelope(ctrl, 'X_GetOfdmTunerInfo',
           '<Frequency>557</Frequency><Cn>25.5</Cn>');
     }
@@ -272,7 +291,7 @@ void main() {
             return _FakeSession();
           },
           lockPollInterval: Duration.zero,
-          lockPollAttempts: 2,
+          lockPollAttempts: 4,
         );
 
     setUp(() async {
@@ -302,6 +321,9 @@ void main() {
 
     test('start tunes, builds the measured target and connects', () async {
       final ch = await channel();
+      // The real device faults the first OFDM polls after
+      // tuning; the start must ride over them.
+      device.ofdmFaultsLeft = 2;
       final session = await engine().startLivePlayback(ch, ch.res.single);
       expect(session.mediaUri.host, '127.0.0.1');
       expect(device.tunedWave, 'tb');

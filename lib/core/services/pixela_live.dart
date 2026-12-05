@@ -217,9 +217,20 @@ class PixelaPlaybackEngine implements PlaybackEngine {
         broadcastWave: wave, frequencyMHz: frequency);
     // Lock check: poll the OFDM C/N. No lock within the window
     // does not abort the start — the measured flow tries the
-    // stream anyway and lets its status speak.
+    // stream anyway and lets its status speak. A fault during
+    // polling counts as "not locked yet", not as a failure:
+    // right after X_SetTuning the device answers
+    // X_GetOfdmTunerInfo with 501 Action Failed until the tuner
+    // settles (the probe polls saw the same and retried; the
+    // first app version treated the fault as fatal — real
+    // device, 2026-12-05).
     for (var i = 0; i < lockPollAttempts; i++) {
-      final cn = await _tuner.getOfdmCn(controlUrl);
+      double? cn;
+      try {
+        cn = await _tuner.getOfdmCn(controlUrl);
+      } on NasneError {
+        cn = null;
+      }
       if (cn != null && cn != 0) break;
       if (i + 1 < lockPollAttempts) {
         await Future<void>.delayed(lockPollInterval);
