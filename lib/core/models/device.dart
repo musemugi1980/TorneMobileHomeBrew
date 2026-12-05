@@ -25,6 +25,12 @@ class UpnpServiceInfo {
 /// Identification as a nasne is by description content, not by SSDP
 /// headers: the real device's SSDP response carries no USN for the DMS
 /// device (plan 11.2), so the description is the source of truth.
+/// serviceType URN of the PIXELA tuner control service. Its
+/// presence in a description identifies a PIXELA tuner across all
+/// model variants (docs/pixela-support-design.md section 2).
+const String pixelaAirTunerControlServiceType =
+    'urn:schemas-pixela.jp:service:X_AirTunerControl:1';
+
 class NasneDevice {
   const NasneDevice({
     required this.host,
@@ -34,6 +40,7 @@ class NasneDevice {
     required this.manufacturer,
     required this.udn,
     required this.services,
+    this.serialNumber,
   });
 
   /// Host name / IP address the description was fetched from.
@@ -45,10 +52,18 @@ class NasneDevice {
   final String manufacturer;
   final String udn;
 
+  /// `<serialNumber>` from the description, when the device
+  /// publishes one (PIXELA tuners do; nasne does not).
+  final String? serialNumber;
+
   /// serviceType URN -> service info.
   final Map<String, UpnpServiceInfo> services;
 
   bool get isNasne => modelName == 'nasne';
+
+  /// A PIXELA tuner is identified by the X_AirTunerControl
+  /// service, not by a modelName list (design section 2.1).
+  bool get isPixela => services.containsKey(pixelaAirTunerControlServiceType);
 
   Uri? controlUrl(String serviceType) => services[serviceType]?.controlUrl;
 
@@ -134,6 +149,53 @@ class RegisteredNasne {
       udn: optString(json, 'udn') ?? '',
       friendlyName: optString(json, 'friendlyName') ?? 'nasne',
       macAddr: reqString(json, 'macAddr', 'store:RegisteredNasne'),
+      registeredAt: switch (optString(json, 'registeredAt')) {
+        null => null,
+        final s => DateTime.tryParse(s),
+      },
+    );
+  }
+}
+
+/// A registered PIXELA tuner: what the app persists after the
+/// read-only `X_GetStateVersatile` check succeeds
+/// (docs/pixela-support-design.md section 2.2). Holds no secrets;
+/// pairing sessions live elsewhere (design section 3).
+class RegisteredPixela {
+  const RegisteredPixela({
+    required this.host,
+    required this.udn,
+    required this.friendlyName,
+    required this.modelName,
+    this.serialNumber,
+    this.registeredAt,
+  });
+
+  final String host;
+  final String udn;
+  final String friendlyName;
+  final String modelName;
+  final String? serialNumber;
+  final DateTime? registeredAt;
+
+  Map<String, dynamic> toJson() => {
+        'host': host,
+        'udn': udn,
+        'friendlyName': friendlyName,
+        'modelName': modelName,
+        if (serialNumber != null) 'serialNumber': serialNumber,
+        if (registeredAt != null)
+          'registeredAt': registeredAt!.toIso8601String(),
+      };
+
+  factory RegisteredPixela.fromJson(Map<String, dynamic> json) {
+    return RegisteredPixela(
+      host: reqString(json, 'host', 'store:RegisteredPixela'),
+      udn: optString(json, 'udn') ?? '',
+      friendlyName:
+          optString(json, 'friendlyName') ?? 'PIXELA Digital TV Tuner',
+      modelName: optString(json, 'modelName') ?? '',
+      serialNumber: optString(json, 'serialNumber'),
       registeredAt: switch (optString(json, 'registeredAt')) {
         null => null,
         final s => DateTime.tryParse(s),

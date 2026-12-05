@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root xmlns="urn:schemas-upnp-org:device-1-0">
+  <specVersion>
+    <major>1</major>
+    <minor>0</minor>
+  </specVersion>
+  <device>
+    <deviceType>urn:schemas-upnp-org:device:MediaServer:1</deviceType>
+    <friendlyName>PIXELA Digital TV Tuner</friendlyName>
+    <manufacturer>PIXELA CORPORATION</manufacturer>
+    <modelDescription>Digital TV Tuner</modelDescription>
+    <modelName>POE-BR310L-SB1</modelName>
+    <serialNumber>0000000000X</serialNumber>
+    <UDN>uuid:00000000-0000-0000-0000-000000000000</UDN>
+    <serviceList>
+      <service>
+        <serviceType>urn:schemas-upnp-org:service:ContentDirectory:1</serviceType>
+        <serviceId>urn:upnp-org:serviceId:ContentDirectory</serviceId>
+        <controlURL>/upnp/control/ContentDirectory</controlURL>
+        <eventSubURL>/upnp/event/ContentDirectory</eventSubURL>
+        <SCPDURL>/upnp/desc/ContentDirectory.xml</SCPDURL>
+      </service>
+      <service>
+        <serviceType>urn:schemas-upnp-org:service:ConnectionManager:1</serviceType>
+        <serviceId>urn:upnp-org:serviceId:ConnectionManager</serviceId>
+        <controlURL>/upnp/control/ConnectionManager</controlURL>
+        <eventSubURL>/upnp/event/ConnectionManager</eventSubURL>
+        <SCPDURL>/upnp/desc/ConnectionManager.xml</SCPDURL>
+      </service>
+      <service>
+        <serviceType>urn:schemas-pixela.jp:service:X_AirTunerControl:1</serviceType>
+        <serviceId>urn:pixela-jp:serviceId:X_AirTunerControl</serviceId>
+        <controlURL>/upnp/control/X_AirTunerControl</controlURL>
+        <eventSubURL>/upnp/event/X_AirTunerControl</eventSubURL>
+        <SCPDURL>/upnp/desc/X_AirTunerControl.xml</SCPDURL>
+      </service>
+    </serviceList>
+  </device>
+</root>
