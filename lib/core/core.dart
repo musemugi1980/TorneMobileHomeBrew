@@ -38,6 +38,7 @@ export 'dtcp/credential_candidates.dart';
 export 'dtcp/credential_store.dart';
 export 'dtcp/credentials_env.dart';
 export 'atdrm/atdrm_candidates.dart';
+export 'atdrm/atdrm_crypto.dart';
 export 'atdrm/atdrm_env.dart';
 export 'atdrm/atdrm_key_store.dart';
 export 'dtcp/dtcp_crypto.dart';
