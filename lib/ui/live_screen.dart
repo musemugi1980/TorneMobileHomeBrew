@@ -28,7 +28,9 @@ import 'epg_reserved.dart';
 import 'epg_subchannel_visibility.dart';
 import 'epg_title_badges.dart';
 import 'format.dart';
+import 'live_channel_common.dart';
 import 'live_diagnostics.dart';
+import 'pixela_live_screen.dart';
 import 'playback_launcher.dart';
 import 'player_mini_guide.dart';
 import 'player_screen.dart';
@@ -52,7 +54,31 @@ class _LiveScreenState extends ConsumerState<LiveScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final reg = ref.watch(selectedRegistrationProvider);
+    // The tab operates on the one selected device (design
+    // section 8.4): a selected PIXELA tuner gets the PIXELA
+    // channel list in this same frame.
+    final device = ref.watch(selectedDeviceProvider);
+    if (device is SelectedPixelaDevice) {
+      final pixela = device.registration;
+      return Scaffold(
+        appBar: AppBar(
+          title: const Text('TV視聴'),
+          actions: [
+            IconButton(
+              icon: const Icon(Icons.refresh),
+              tooltip: '更新',
+              onPressed: () =>
+                  ref.invalidate(pixelaLiveChannelsProvider(pixela)),
+            ),
+          ],
+        ),
+        body: PixelaLiveBody(registration: pixela),
+      );
+    }
+    final reg = switch (device) {
+      SelectedNasneDevice(:final registration) => registration,
+      _ => null,
+    };
     return Scaffold(
       appBar: AppBar(
         title: const Text('TV視聴'),
@@ -94,16 +120,6 @@ class _LiveScreenState extends ConsumerState<LiveScreen> {
     );
   }
 }
-
-/// The short tab label of a live band (plan 95): the guide's
-/// 地デジ / BS wording for the measured bands, CS alike; an
-/// unrecognised band keeps the title the device advertises.
-String liveBandTabLabel(LiveBand band) => switch (liveBandKind(band)) {
-  LiveBandKind.terrestrial => '地デジ',
-  LiveBandKind.bs => 'BS',
-  LiveBandKind.cs => 'CS',
-  LiveBandKind.other => band.title,
-};
 
 class _LiveList extends ConsumerWidget {
   const _LiveList({
@@ -168,7 +184,7 @@ class _LiveList extends ConsumerWidget {
                   leading: const Icon(Icons.live_tv_outlined),
                   title: Text(channel.channelName ?? channel.programTitle),
                   subtitle: Text(
-                    _channelSubtitle(channel),
+                    liveChannelSubtitle(channel),
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -221,19 +237,6 @@ class _LiveList extends ConsumerWidget {
       );
     }, onRetry: () => ref.invalidate(liveChannelsProvider(reg)));
   }
-}
-
-/// The list subtitle: the on-air time range and programme title
-/// (the channel name already heads the tile), or the programme
-/// outline when the item carried no channel name.
-String _channelSubtitle(LiveChannel channel) {
-  final start = channel.programStart;
-  final end = channel.programEnd;
-  final range = start != null && end != null
-      ? '${formatTimeJst(start)}–${formatTimeJst(end)} '
-      : '';
-  if (channel.channelName != null) return '$range${channel.programTitle}';
-  return '$range${channel.description ?? ''}';
 }
 
 /// The live channel carrying a programme-guide service,

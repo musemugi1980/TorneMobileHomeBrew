@@ -11,11 +11,79 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../app/providers.dart';
+import '../app/state.dart';
 import '../core/core.dart';
 import 'error_messages.dart';
 import 'pixela_credential_screen.dart';
 import 'pixela_live_screen.dart';
 import 'widgets.dart';
+
+/// The home tab's body for a selected PIXELA tuner (design
+/// section 8.4): the device record, the credentials state,
+/// and the routes to live viewing and the device detail —
+/// pairing management lives on the detail screen.
+class PixelaHomeBody extends ConsumerWidget {
+  const PixelaHomeBody({super.key, required this.registration});
+
+  final RegisteredPixela registration;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final reg = registration;
+    return ListView(
+      children: [
+        ListTile(title: const Text('機器名'), subtitle: Text(reg.friendlyName)),
+        ListTile(title: const Text('モデル'), subtitle: Text(reg.modelName)),
+        ListTile(title: const Text('アドレス'), subtitle: Text(reg.host)),
+        ListTile(
+          title: const Text('PIXELA 資格情報'),
+          subtitle: Text(
+            ref.watch(atdrmKeysPresentProvider).when(
+                  data: (present) => present
+                      ? 'インポート済み'
+                      : '未インポート (ライブ視聴には資格情報が必要です)',
+                  loading: () => '確認中…',
+                  error: (_, _) => '読み込みエラー',
+                ),
+          ),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => Navigator.push(
+            context,
+            MaterialPageRoute<void>(
+              builder: (_) => const PixelaCredentialScreen(),
+            ),
+          ),
+        ),
+        const Divider(),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              FilledButton.icon(
+                onPressed: () =>
+                    ref.read(tabIndexProvider.notifier).select(AppTabs.live),
+                icon: const Icon(Icons.live_tv),
+                label: const Text('TV視聴'),
+              ),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                onPressed: () => Navigator.push(
+                  context,
+                  MaterialPageRoute<void>(
+                    builder: (_) => PixelaDeviceScreen(registration: reg),
+                  ),
+                ),
+                icon: const Icon(Icons.info_outline),
+                label: const Text('機器の詳細'),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
 
 class PixelaDeviceScreen extends ConsumerStatefulWidget {
   const PixelaDeviceScreen({super.key, required this.registration});

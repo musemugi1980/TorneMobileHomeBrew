@@ -443,7 +443,22 @@ class _TitlesScreenState extends ConsumerState<TitlesScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final reg = ref.watch(selectedRegistrationProvider);
+    // A selected PIXELA tuner has no recordings (design
+    // section 8.4).
+    final device = ref.watch(selectedDeviceProvider);
+    if (device is SelectedPixelaDevice) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('録画済み')),
+        body: UnsupportedDeviceView(
+          onWatchLive: () =>
+              ref.read(tabIndexProvider.notifier).select(AppTabs.live),
+        ),
+      );
+    }
+    final reg = switch (device) {
+      SelectedNasneDevice(:final registration) => registration,
+      _ => null,
+    };
     return Scaffold(
       appBar: AppBar(
         title: const Text('録画済み'),
