@@ -1,0 +1,354 @@
+/// PIXELA live catalog + playback engine (design section 5)
+/// against a simulated device: the pairing mirror from the
+/// pairing tests plus the tuner-control actions and a
+/// ContentDirectory Browse in the real device's DIDL shape.
+/// The stream connector is a fake — no sockets are opened.
+/// All keys and identities are synthetic dummies.
+library;
+
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:tmhb/core/core.dart';
+
+final _keys = AtdrmKeys(
+  kInt: List.generate(16, (i) => i * 7 + 1),
+  kStore: '0123456789abcdef'.codeUnits,
+);
+
+AtdrmRandomBytes _makeRand(String tag) {
+  var counter = 0;
+  return (n) {
+    final out = <int>[];
+    while (out.length < n) {
+      final ctr = ByteData(4)..setUint32(0, counter, Endian.big);
+      out.addAll(md5Bytes([...tag.codeUnits, ...ctr.buffer.asUint8List()]));
+      counter++;
+    }
+    return Uint8List.fromList(out.sublist(0, n));
+  };
+}
+
+String _esc(String s) => s
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;');
+
+const _didlChildren = '<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" '
+    'xmlns:dc="http://purl.org/dc/elements/1.1/" '
+    'xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/">'
+    '<item id="100400" parentID="10" restricted="1">'
+    '<dc:title>ＮＨＫ総合１・東京</dc:title>'
+    '<upnp:class>object.item.videoItem</upnp:class>'
+    '<res protocolInfo="http-get:*:video/X-atd1:*">'
+    'http://192.0.2.57:50125/live.TB.557.7fe0.0400.at1</res>'
+    '</item>'
+    '<item id="100801" parentID="10" restricted="1">'
+    '<dc:title>ＴＢＳ１・東京</dc:title>'
+    '<upnp:class>object.item.videoItem</upnp:class>'
+    '<res protocolInfo="http-get:*:video/X-atd1:*">'
+    'http://192.0.2.57:50125/live.TB.533.7fe0.0401.at1</res>'
+    '</item>'
+    '</DIDL-Lite>';
+
+const _didlMetadata = '<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" '
+    'xmlns:dc="http://purl.org/dc/elements/1.1/" '
+    'xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/">'
+    '<container id="10" parentID="0" childCount="21">'
+    '<dc:title>地デジ</dc:title>'
+    '<upnp:class>object.container</upnp:class>'
+    '</container>'
+    '</DIDL-Lite>';
+
+/// Mirror-image device for pairing (as in pixela_pairing_test)
+/// plus the tuner-control and Browse actions.
+class _Device {
+  _Device(this._rand);
+
+  final AtdrmRandomBytes _rand;
+  final deviceKey = Uint8List.fromList(List.generate(16, (i) => 0xA0 + i));
+  late final bDev = buildDeviceInfoBlock(
+      0x11223344, 'SIMULATED-TUNER!'.codeUnits, 'DEVICE-ID-000001'.codeUnits);
+  Uint8List? p;
+  bool registered = false;
+  int registCount = 0;
+  String? tunedWave;
+  String? tunedFrequency;
+
+  String _respond(List<int> rClient, List<int> plainData) {
+    final rDev = _rand(16);
+    final iv = _rand(16);
+    final k = md5Bytes([...rClient, ...rDev, ..._keys.kInt]);
+    final header = Uint8List.fromList([...Uint8List(4), ...rDev, ...iv]);
+    final trailer = md5Bytes([...header.sublist(0, 36), ...plainData]);
+    final ct = atdrmAesCbcEncrypt(k, iv, [...plainData, ...trailer]);
+    return atdrmBytesToHex([...header, ...ct]);
+  }
+
+  String _round1(String requestHex) {
+    final req = atdrmHexToBytes(requestHex);
+    final r1 = req.sublist(0, 16);
+    p = _rand(16);
+    return _respond(r1, [...deviceKey, ...bDev, ...p!]);
+  }
+
+  String _round2(String requestHex) {
+    final req = atdrmHexToBytes(requestHex);
+    final r5 = req.sublist(0, 16);
+    final r6 = req.sublist(16, 32);
+    final plain = atdrmAesCbcDecrypt(
+        md5Bytes([...r5, ..._keys.kInt]), r6, req.sublist(32, 144));
+    if (plain.sublist(80, 96).join(',') != p?.join(',')) {
+      throw StateError('device rejects this resume');
+    }
+    return _respond(r5, [...deviceKey, ...bDev]);
+  }
+
+  http.Response handle(http.Request req) {
+    final body = req.body;
+    http.Response envelope(String urn, String action, String inner) =>
+        http.Response.bytes(
+          utf8.encode('<?xml version="1.0"?>'
+              '<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">'
+              '<s:Body><u:${action}Response xmlns:u="$urn">'
+              '$inner</u:${action}Response></s:Body></s:Envelope>'),
+          200,
+          headers: {'content-type': 'text/xml; charset="utf-8"'},
+        );
+    String arg(String name) {
+      final m = RegExp('<$name>([^<]*)</$name>').firstMatch(body);
+      return m?.group(1) ?? '';
+    }
+
+    const ctrl = pixelaAirTunerControlServiceType;
+    if (body.contains('X_RegistClientID')) {
+      registered = true;
+      registCount++;
+      return envelope(ctrl, 'X_RegistClientID', '<Res>1</Res><Clnum>1</Clnum>');
+    }
+    if (body.contains('X_VerifyClientID')) {
+      return envelope(ctrl, 'X_VerifyClientID',
+          '<Res>${registered ? 1 : 0}</Res><Clnum>1</Clnum>');
+    }
+    if (body.contains('X_DeleteClientID')) {
+      registered = false;
+      return envelope(ctrl, 'X_DeleteClientID', '');
+    }
+    if (body.contains('X_RequestPairing')) {
+      return envelope(ctrl, 'X_RequestPairing',
+          '<Response>${_round1(arg('Request'))}</Response>');
+    }
+    if (body.contains('X_AuthenticatePairing')) {
+      try {
+        return envelope(ctrl, 'X_AuthenticatePairing',
+            '<Response>${_round2(arg('Request'))}</Response>');
+      } on StateError {
+        return http.Response('rejected', 500);
+      }
+    }
+    if (body.contains('X_GetTranscodeSetting')) {
+      return envelope(ctrl, 'X_GetTranscodeSetting',
+          '<Resolution>1280x720</Resolution>'
+          '<VideoBitrate>6000,6000,5500,5000</VideoBitrate>'
+          '<DualMonoral>LL</DualMonoral>');
+    }
+    if (body.contains('X_SetTuning')) {
+      tunedWave = arg('BroadcastWave');
+      tunedFrequency = arg('Frequency');
+      return envelope(ctrl, 'X_SetTuning', '');
+    }
+    if (body.contains('X_GetOfdmTunerInfo')) {
+      return envelope(ctrl, 'X_GetOfdmTunerInfo',
+          '<Frequency>557</Frequency><Cn>25.5</Cn>');
+    }
+    if (body.contains('Browse')) {
+      const cds = 'urn:schemas-upnp-org:service:ContentDirectory:1';
+      final didl =
+          body.contains('BrowseMetadata') ? _didlMetadata : _didlChildren;
+      return envelope(cds, 'Browse',
+          '<Result>${_esc(didl)}</Result><NumberReturned>2</NumberReturned>');
+    }
+    return http.Response('unknown action', 500);
+  }
+}
+
+class _Discovery implements DiscoveryService {
+  @override
+  Future<List<NasneDevice>> discover({Duration timeout = Duration.zero}) =>
+      throw UnimplementedError();
+
+  @override
+  Future<NasneDevice> describe(Uri location) async => NasneDevice(
+        host: '192.0.2.57',
+        descriptionUrl: location,
+        friendlyName: 'PIXELA Digital TV Tuner',
+        modelName: 'POE-BR310L-SB1',
+        manufacturer: 'PIXELA CORPORATION',
+        udn: 'uuid:test-pixela',
+        services: {
+          pixelaAirTunerControlServiceType: UpnpServiceInfo(
+            serviceType: pixelaAirTunerControlServiceType,
+            controlUrl: Uri.parse(
+                'http://192.0.2.57:49152/upnp/control/X_AirTunerControl'),
+          ),
+          'urn:schemas-upnp-org:service:ContentDirectory:1': UpnpServiceInfo(
+            serviceType: 'urn:schemas-upnp-org:service:ContentDirectory:1',
+            controlUrl: Uri.parse(
+                'http://192.0.2.57:49152/upnp/control/ContentDirectory'),
+          ),
+        },
+      );
+}
+
+class _FakeSession implements PlaybackSession {
+  @override
+  Uri get mediaUri => Uri.parse('http://127.0.0.1:9/stream.ts');
+
+  @override
+  Future<void> stop() async {}
+}
+
+const _registration = RegisteredPixela(
+  host: '192.0.2.57',
+  udn: 'uuid:test-pixela',
+  friendlyName: 'PIXELA Digital TV Tuner',
+  modelName: 'POE-BR310L-SB1',
+);
+
+void main() {
+  test('catalog lists the terrestrial band from Browse', () async {
+    final device = _Device(_makeRand('device'));
+    final catalog = PixelaLiveCatalog(
+      registration: _registration,
+      discovery: _Discovery(),
+      soap: SoapTransport(
+          client: MockClient((req) async => device.handle(req))),
+    );
+    final bands = await catalog.listLiveChannels();
+    expect(bands, hasLength(1));
+    expect(bands.single.title, '地デジ');
+    expect(bands.single.channels, hasLength(2));
+    expect(bands.single.channels.first.programTitle, 'ＮＨＫ総合１・東京');
+    expect(bands.single.channels.first.res.single.url,
+        'http://192.0.2.57:50125/live.TB.557.7fe0.0400.at1');
+  });
+
+  group('engine', () {
+    late _Device device;
+    late PixelaPairingService pairing;
+    late InMemoryPairingSessionStore store;
+    late InMemoryAtdrmKeyStore keyStore;
+    late List<Map<String, Object?>> connectCalls;
+    int connectFailures = 0;
+
+    PixelaPlaybackEngine engine() => PixelaPlaybackEngine(
+          registration: _registration,
+          discovery: _Discovery(),
+          keyStore: keyStore,
+          pairingService: pairing,
+          sessionStore: store,
+          tunerControl: PixelaTunerControl(
+            soap: SoapTransport(
+                client: MockClient((req) async => device.handle(req))),
+          ),
+          streamConnector: (
+              {required host,
+              required port,
+              required requestTarget,
+              required session}) async {
+            connectCalls.add({
+              'host': host,
+              'port': port,
+              'target': requestTarget,
+              'clientId': session.clientId,
+            });
+            if (connectFailures > 0) {
+              connectFailures--;
+              throw const AtdrmUpstreamException(503);
+            }
+            return _FakeSession();
+          },
+          lockPollInterval: Duration.zero,
+          lockPollAttempts: 2,
+        );
+
+    setUp(() async {
+      device = _Device(_makeRand('device'));
+      pairing = PixelaPairingService(
+        soap: SoapTransport(
+            client: MockClient((req) async => device.handle(req))),
+        rand: _makeRand('svc'),
+      );
+      store = InMemoryPairingSessionStore();
+      keyStore = InMemoryAtdrmKeyStore();
+      await keyStore.save(kInt: _keys.kInt, kStore: _keys.kStore);
+      connectCalls = [];
+      connectFailures = 0;
+    });
+
+    Future<LiveChannel> channel() async {
+      final catalog = PixelaLiveCatalog(
+        registration: _registration,
+        discovery: _Discovery(),
+        soap: SoapTransport(
+            client: MockClient((req) async => device.handle(req))),
+      );
+      final bands = await catalog.listLiveChannels();
+      return bands.single.channels.first;
+    }
+
+    test('start tunes, builds the measured target and connects', () async {
+      final ch = await channel();
+      final session = await engine().startLivePlayback(ch, ch.res.single);
+      expect(session.mediaUri.host, '127.0.0.1');
+      expect(device.tunedWave, 'tb');
+      expect(device.tunedFrequency, '557');
+      expect(connectCalls, hasLength(1));
+      expect(connectCalls.single['host'], '192.0.2.57');
+      expect(connectCalls.single['port'], 50125);
+      expect(
+        connectCalls.single['target'],
+        'live.TB.557.7fe0.0400.at1&resolution=1280x720'
+        '&videoBitrate=6000,6000,5500,5000&dualMono=LL'
+        '&deliverymode=inside',
+      );
+    });
+
+    test('a 503 runs a full re-pairing and retries once', () async {
+      final ch = await channel();
+      connectFailures = 1;
+      final before = device.registCount;
+      await engine().startLivePlayback(ch, ch.res.single);
+      expect(connectCalls, hasLength(2));
+      // ensurePaired paired once; the 503 forced a second,
+      // full pairing (one more registration).
+      expect(device.registCount, before + 2);
+    });
+
+    test('without credentials the start is a validation error', () async {
+      final ch = await channel();
+      final bare = PixelaPlaybackEngine(
+        registration: _registration,
+        discovery: _Discovery(),
+        keyStore: InMemoryAtdrmKeyStore(),
+        pairingService: pairing,
+        sessionStore: store,
+        streamConnector: (
+            {required host,
+            required port,
+            required requestTarget,
+            required session}) async =>
+          _FakeSession(),
+      );
+      await expectLater(
+        bare.startLivePlayback(ch, ch.res.single),
+        throwsA(isA<NasneError>()
+            .having((e) => e.category, 'category',
+                NasneErrorCategory.validation)),
+      );
+    });
+  });
+}

@@ -1,0 +1,226 @@
+/// The atDRM loopback proxy (docs/pixela-support-design.md
+/// section 5): opens the measured stream GET on a raw socket —
+/// the request is byte-shaped like the hardware-proven client,
+/// which an HTTP client would not reproduce — decrypts the
+/// atDRM body as it arrives, and serves the plain TS to the
+/// player over a loopback HTTP server. Stopping is upstream
+/// disconnect only; the device has no stop action in the
+/// measured flow.
+library;
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import '../errors.dart';
+import 'atdrm_crypto.dart';
+import 'atdrm_stream.dart';
+import 'pairing.dart';
+
+/// The device answered the stream GET with a non-200 status.
+/// The engine treats 503 as "session no longer accepted" and
+/// runs the pairing ladder once (design section 5).
+class AtdrmUpstreamException implements Exception {
+  const AtdrmUpstreamException(this.statusCode);
+
+  final int statusCode;
+
+  @override
+  String toString() => 'AtdrmUpstreamException(HTTP $statusCode)';
+}
+
+class AtdrmProxy {
+  AtdrmProxy._(this._socket, this._server, this._plain, this._subscription);
+
+  final Socket _socket;
+  final HttpServer _server;
+  final StreamController<Uint8List> _plain;
+  final StreamSubscription<Uint8List>? _subscription;
+  bool _stopped = false;
+  bool _served = false;
+
+  /// The loopback URL the player reads.
+  Uri get uri => Uri.parse('http://127.0.0.1:${_server.port}/stream.ts');
+
+  /// Connects to the device, issues the stream GET for
+  /// [requestTarget] (the res path plus the quality query,
+  /// exactly as it goes on the wire — it is also the content
+  /// UID the header key derives from), and returns once the
+  /// status is 200/206 and the atDRM header block has been
+  /// decrypted and validated. Throws [AtdrmUpstreamException]
+  /// for a non-200 status.
+  static Future<AtdrmProxy> connect({
+    required String host,
+    required int port,
+    required String requestTarget,
+    required PairingSession session,
+    Duration timeout = const Duration(seconds: 20),
+  }) async {
+    final socket = await Socket.connect(host, port, timeout: timeout);
+    final nonce = session.clientId;
+    socket.add(utf8.encode('GET /$requestTarget HTTP/1.1\r\n'
+        'Host: $host\r\n'
+        'Accept: */*\r\n'
+        'transferMode.dlna.org: Background\r\n'
+        'AT-ClientUID: ${atdrmBytesToHex(nonce)}\r\n'
+        'AT-ClientID: ${atdrmBytesToHex(session.uid)}\r\n'
+        'Connection: Keep-alive\r\n'
+        '\r\n'));
+
+    final plain = StreamController<Uint8List>();
+    final ready = Completer<AtdrmProxy>();
+    final headBuf = BytesBuilder();
+    var headDone = false;
+    var chunked = false;
+    ChunkedBodyParser? parser;
+    final bodyBuf = BytesBuilder();
+    AtdrmStreamDecryptor? decryptor;
+    HttpServer? server;
+    StreamSubscription<Uint8List>? subscription;
+
+    void fail(Object error) {
+      if (!ready.isCompleted) {
+        ready.completeError(error);
+      } else if (!plain.isClosed) {
+        plain.addError(error);
+        plain.close();
+      }
+      socket.destroy();
+    }
+
+    void handleBody(List<int> data) {
+      bodyBuf.add(data);
+      if (decryptor == null) {
+        if (bodyBuf.length < 188) return;
+        final all = bodyBuf.takeBytes();
+        final info = parseAtdrmHeader(all.sublist(0, 188), requestTarget,
+            session.p, nonce);
+        decryptor = AtdrmStreamDecryptor.fromHeader(info, nonce);
+        if (all.length > 188) {
+          final pt = decryptor!.decrypt(all.sublist(188));
+          if (pt.isNotEmpty) plain.add(pt);
+        }
+        // Header validated: the stream is real. Start serving.
+        unawaited(() async {
+          try {
+            server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+            final proxy = AtdrmProxy._(socket, server!, plain, subscription);
+            server!.listen(proxy._handleRequest);
+            ready.complete(proxy);
+          } catch (e) {
+            fail(e);
+          }
+        }());
+        return;
+      }
+      final pt = decryptor!.decrypt(data);
+      if (pt.isNotEmpty) plain.add(pt);
+    }
+
+    subscription = socket.listen(
+      (data) {
+        try {
+          if (!headDone) {
+            headBuf.add(data);
+            final all = headBuf.takeBytes();
+            final end = _headerEnd(all);
+            if (end < 0) {
+              if (all.length > 65536) {
+                fail(NasneError.parse('atdrm:stream',
+                    cause: 'response headers too large'));
+              } else {
+                headBuf.add(all);
+              }
+              return;
+            }
+            final headText = ascii.decode(all.sublist(0, end));
+            final lines = headText.split('\r\n');
+            final status =
+                int.tryParse(lines.first.split(' ').elementAt(1)) ?? 0;
+            if (status != 200 && status != 206) {
+              fail(AtdrmUpstreamException(status));
+              return;
+            }
+            chunked = lines.any((l) =>
+                l.toLowerCase().startsWith('transfer-encoding:') &&
+                l.toLowerCase().contains('chunked'));
+            if (chunked) parser = ChunkedBodyParser();
+            headDone = true;
+            final rest = all.sublist(end + 4);
+            if (rest.isNotEmpty) {
+              handleBody(parser?.feed(rest) ?? rest);
+            }
+            return;
+          }
+          handleBody(parser?.feed(data) ?? data);
+        } on AtdrmException catch (e) {
+          fail(e);
+        } on FormatException catch (e) {
+          fail(NasneError.parse('atdrm:stream', cause: e));
+        }
+      },
+      onError: fail,
+      onDone: () {
+        if (!ready.isCompleted) {
+          fail(NasneError.unreachable('atdrm:stream',
+              cause: 'device closed the connection before the header'));
+        } else if (!plain.isClosed) {
+          plain.close();
+        }
+      },
+    );
+
+    return ready.future.timeout(timeout, onTimeout: () {
+      socket.destroy();
+      throw NasneError.unreachable('atdrm:stream',
+          cause: 'timed out waiting for the stream header');
+    });
+  }
+
+  static int _headerEnd(List<int> bytes) {
+    for (var i = 0; i + 3 < bytes.length; i++) {
+      if (bytes[i] == 0x0d &&
+          bytes[i + 1] == 0x0a &&
+          bytes[i + 2] == 0x0d &&
+          bytes[i + 3] == 0x0a) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  Future<void> _handleRequest(HttpRequest request) async {
+    if (_served) {
+      request.response.statusCode = HttpStatus.serviceUnavailable;
+      await request.response.close();
+      return;
+    }
+    _served = true;
+    final response = request.response;
+    // Unbuffered: a live stream must reach the player as it
+    // decrypts, not when a buffer happens to fill (the DTCP
+    // proxy learned the same lesson).
+    response.bufferOutput = false;
+    response.headers.contentType = ContentType('video', 'MP2T');
+    response.headers.set('Connection', 'close');
+    try {
+      await response.addStream(_plain.stream);
+      await response.close();
+    } catch (_) {
+      // The player went away; tear the session down.
+      unawaited(stop());
+    }
+  }
+
+  /// Tears the session down: loopback server closed, upstream
+  /// disconnected (the measured stop). Idempotent.
+  Future<void> stop() async {
+    if (_stopped) return;
+    _stopped = true;
+    await _subscription?.cancel();
+    _socket.destroy();
+    await _server.close(force: true);
+    if (!_plain.isClosed) await _plain.close();
+  }
+}
