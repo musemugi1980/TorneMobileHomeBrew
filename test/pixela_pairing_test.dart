@@ -42,6 +42,8 @@ class _SoapDevice {
   Uint8List? bClient;
   bool registered = false;
   bool rejectResume = false;
+  bool rejectPairing = false;
+  String? deletedClid;
 
   String _respond(List<int> rClient, List<int> plainData) {
     final rDev = _rand(16);
@@ -103,7 +105,13 @@ class _SoapDevice {
       return envelope('X_VerifyClientID',
           '<Res>${registered ? 1 : 0}</Res><Clnum>1</Clnum>');
     }
+    if (body.contains('X_DeleteClientID')) {
+      registered = false;
+      deletedClid = arg('Clid');
+      return envelope('X_DeleteClientID', '');
+    }
     if (body.contains('X_RequestPairing')) {
+      if (rejectPairing) return http.Response('refused', 500);
       return envelope(
           'X_RequestPairing', '<Response>${round1(arg('Request'))}</Response>');
     }
@@ -195,6 +203,18 @@ void main() {
       final resumed = await service.resume(
           controlUrl: _controlUrl, keys: _keys, session: session);
       expect(resumed.p, session.p);
+    });
+
+    test('a failed pairing deletes its own registration again', () async {
+      final device = _SoapDevice(_makeRand('device'))..rejectPairing = true;
+      final service = _service(device);
+      await expectLater(
+        service.fullPairing(controlUrl: _controlUrl, keys: _keys),
+        throwsA(isA<NasneError>()),
+      );
+      expect(device.registered, isFalse);
+      expect(device.deletedClid, isNotNull);
+      expect(device.deletedClid, hasLength(32));
     });
 
     test('state without a session is noSession', () async {

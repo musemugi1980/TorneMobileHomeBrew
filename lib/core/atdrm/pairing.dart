@@ -263,6 +263,19 @@ class PixelaPairingService {
     );
   }
 
+  /// X_DeleteClientID for one of our own registrations. Used
+  /// only to clean up a registration this service just made when
+  /// the pairing that follows it fails: the client table is
+  /// small (6 slots, measured) and an orphaned registration
+  /// blocks future pairings. The design's local-only unpairing
+  /// (section 3.3) is about the user's own session removal; this
+  /// is failure cleanup of a registration that never paired.
+  Future<void> deleteClientId(Uri controlUrl, List<int> clientId) async {
+    await _call(controlUrl, 'X_DeleteClientID', {
+      'Clid': atdrmBytesToHex(clientId).toUpperCase(),
+    });
+  }
+
   Future<String> _pairingCall(Uri controlUrl, String action, String request) async {
     final values = await _call(controlUrl, action, {'Request': request});
     final response = values['Response'];
@@ -303,44 +316,57 @@ class PixelaPairingService {
           cause: 'registration refused '
               '(regist Res=${reg.res}, Clnum=${reg.clnum})');
     }
-    final check = await verifyClientId(controlUrl, ids.clientId);
-    if (check.res < 1) {
-      throw NasneError.parse('atdrm:X_VerifyClientID',
-          cause: 'registration did not take '
-              '(verify Res=${check.res}, Clnum=${check.clnum})');
-    }
-    AtdrmException? lastError;
-    for (final swapped in [false, true]) {
-      final session = PairingSession(
-        kCaller: kCaller,
-        value: value,
-        clientId: ids.clientId,
-        uid: ids.uid,
-        p: Uint8List(16),
-        token: Uint8List(32),
-        deviceKey: Uint8List(16),
-        bDev: Uint8List(64),
-        swappedIds: swapped,
-      );
-      final protocol = _protocol(keys, session);
-      try {
-        final resp1 = await _pairingCall(
-            controlUrl, 'X_RequestPairing', protocol.buildRequest1());
-        final token = protocol.parseResponse1(resp1);
-        final resp2 = await _pairingCall(controlUrl,
-            'X_AuthenticatePairing', protocol.buildRequest2(token));
-        protocol.parseResponse2(resp2);
-        return session.copyWith(
-          p: protocol.p,
-          token: token,
-          deviceKey: protocol.deviceKey,
-          bDev: protocol.bDev,
-        );
-      } on AtdrmException catch (e) {
-        lastError = e;
+    try {
+      final check = await verifyClientId(controlUrl, ids.clientId);
+      if (check.res < 1) {
+        throw NasneError.parse('atdrm:X_VerifyClientID',
+            cause: 'registration did not take '
+                '(verify Res=${check.res}, Clnum=${check.clnum})');
       }
+      AtdrmException? lastError;
+      for (final swapped in [false, true]) {
+        final session = PairingSession(
+          kCaller: kCaller,
+          value: value,
+          clientId: ids.clientId,
+          uid: ids.uid,
+          p: Uint8List(16),
+          token: Uint8List(32),
+          deviceKey: Uint8List(16),
+          bDev: Uint8List(64),
+          swappedIds: swapped,
+        );
+        final protocol = _protocol(keys, session);
+        try {
+          final resp1 = await _pairingCall(
+              controlUrl, 'X_RequestPairing', protocol.buildRequest1());
+          final token = protocol.parseResponse1(resp1);
+          final resp2 = await _pairingCall(controlUrl,
+              'X_AuthenticatePairing', protocol.buildRequest2(token));
+          protocol.parseResponse2(resp2);
+          return session.copyWith(
+            p: protocol.p,
+            token: token,
+            deviceKey: protocol.deviceKey,
+            bDev: protocol.bDev,
+          );
+        } on AtdrmException catch (e) {
+          lastError = e;
+        }
+      }
+      throw lastError!;
+    } catch (_) {
+      // The registration took but the pairing did not complete:
+      // remove the registration again so it does not sit in the
+      // device's small client table as an orphan. Best effort —
+      // the original failure is what the caller needs to see.
+      try {
+        await deleteClientId(controlUrl, ids.clientId);
+      } catch (_) {
+        // Ignored: cleanup must not mask the pairing failure.
+      }
+      rethrow;
     }
-    throw lastError!;
   }
 
   /// Session resume: round 2 only, with the stored token (the
