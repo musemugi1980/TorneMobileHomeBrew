@@ -160,6 +160,87 @@ final selectedPixelaProvider = Provider<RegisteredPixela?>((ref) {
   return registrations.first;
 });
 
+/// Which kind of device the unified selection points at
+/// (design section 8.2). Persisted under its own key; the
+/// per-kind host selections stay in their own keys, so the
+/// kind is the only new state the unification adds.
+enum SelectedDeviceKind { nasne, pixela }
+
+class SelectedDeviceKindNotifier extends Notifier<SelectedDeviceKind> {
+  static const _key = 'selected_device_kind';
+
+  /// Set by an explicit selection: the asynchronous restore
+  /// must never override one (its read can land after the
+  /// selection, and nasne is a real choice, not an empty
+  /// marker the way the host selections use null).
+  bool _selectionMade = false;
+
+  @override
+  SelectedDeviceKind build() {
+    final store = ref.watch(keyValueStoreProvider);
+    Future.microtask(() async {
+      final value = await store.read(_key);
+      if (!_selectionMade && value == 'pixela') {
+        state = SelectedDeviceKind.pixela;
+      }
+    });
+    return SelectedDeviceKind.nasne;
+  }
+
+  Future<void> select(SelectedDeviceKind kind) async {
+    _selectionMade = true;
+    state = kind;
+    await ref.read(keyValueStoreProvider).write(_key, kind.name);
+  }
+}
+
+final selectedDeviceKindProvider =
+    NotifierProvider<SelectedDeviceKindNotifier, SelectedDeviceKind>(
+  SelectedDeviceKindNotifier.new,
+);
+
+/// The one device every tab operates on (design section 8.2):
+/// a registration of exactly one kind.
+sealed class SelectedDevice {
+  const SelectedDevice();
+}
+
+final class SelectedNasneDevice extends SelectedDevice {
+  const SelectedNasneDevice(this.registration);
+
+  final RegisteredNasne registration;
+}
+
+final class SelectedPixelaDevice extends SelectedDevice {
+  const SelectedPixelaDevice(this.registration);
+
+  final RegisteredPixela registration;
+}
+
+/// Resolves the unified selection: the selected kind's device
+/// when that kind has one registered, the other kind's device
+/// otherwise (the same first-registration fallback the
+/// per-kind selections use), null when nothing is registered.
+final selectedDeviceProvider = Provider<SelectedDevice?>((ref) {
+  final kind = ref.watch(selectedDeviceKindProvider);
+  final nasne = ref.watch(selectedRegistrationProvider);
+  final pixela = ref.watch(selectedPixelaProvider);
+  return switch (kind) {
+    SelectedDeviceKind.pixela =>
+      pixela != null
+          ? SelectedPixelaDevice(pixela)
+          : nasne != null
+              ? SelectedNasneDevice(nasne)
+              : null,
+    SelectedDeviceKind.nasne =>
+      nasne != null
+          ? SelectedNasneDevice(nasne)
+          : pixela != null
+              ? SelectedPixelaDevice(pixela)
+              : null,
+  };
+});
+
 /// The registration the UI currently operates on.
 final selectedRegistrationProvider = Provider<RegisteredNasne?>((ref) {
   final registrations = ref.watch(registrationsProvider).value;
