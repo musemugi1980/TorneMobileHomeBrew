@@ -39,6 +39,19 @@ abstract interface class RegistrationService {
   Future<bool> verify(RegisteredNasne registration);
 }
 
+/// PIXELA registration flow: description -> X_AirTunerControl
+/// presence -> one read-only `X_GetStateVersatile` call
+/// (docs/pixela-support-design.md section 2.2). There is no
+/// MAC/PIN step; the SOAP read is the whole verification.
+abstract interface class PixelaRegistrationService {
+  /// Verifies [device] answers as a PIXELA tuner and returns the
+  /// record to persist. Throws a NasneError when it does not.
+  Future<RegisteredPixela> register(NasneDevice device);
+
+  /// Re-runs the read-only check for an existing registration.
+  Future<bool> verify(RegisteredPixela registration);
+}
+
 /// Read-side device information (WebAPI `status/*`, plan 12.1).
 abstract interface class DeviceInfoService {
   Future<DeviceInfo> getDeviceInfo();

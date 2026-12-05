@@ -54,6 +54,35 @@ class SsdpDiscoveryService implements DiscoveryService {
     return devices;
   }
 
+  /// Discovers PIXELA tuners on the LAN: the same SSDP search and
+  /// description parse as [discover], filtered by
+  /// [NasneDevice.isPixela] instead of [NasneDevice.isNasne]
+  /// (design section 2.1). The subnet scan is not part of this:
+  /// its probe is the nasne WebAPI, which a PIXELA tuner never
+  /// answers.
+  Future<List<NasneDevice>> discoverPixela({
+    Duration timeout = const Duration(seconds: 3),
+  }) async {
+    final responses = await _ssdp.search(mediaServerSearchTarget,
+        timeout: timeout);
+    final locations = <String>{};
+    for (final r in responses) {
+      final loc = r.location;
+      if (loc != null && loc.isNotEmpty) locations.add(loc);
+    }
+    final devices = <NasneDevice>[];
+    for (final loc in locations) {
+      try {
+        final device = await describe(Uri.parse(loc));
+        if (device.isPixela) devices.add(device);
+      } on NasneError {
+        // Not a PIXELA tuner (or gone): discovery skips it.
+        continue;
+      }
+    }
+    return devices;
+  }
+
   @override
   Future<NasneDevice> describe(Uri location) async {
     final http.Response resp;
@@ -112,5 +141,6 @@ NasneDevice parseDeviceDescription(String xmlText, Uri location) {
     manufacturer: text('manufacturer'),
     udn: text('UDN'),
     services: services,
+    serialNumber: childText(deviceElement, 'serialNumber'),
   );
 }

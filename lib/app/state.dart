@@ -93,6 +93,73 @@ final selectedHostProvider = NotifierProvider<SelectedHostNotifier, String?>(
   SelectedHostNotifier.new,
 );
 
+/// The persisted PIXELA registration list, loaded from the store.
+class PixelaRegistrationsNotifier
+    extends AsyncNotifier<List<RegisteredPixela>> {
+  @override
+  Future<List<RegisteredPixela>> build() =>
+      ref.watch(pixelaRegistrationStoreProvider).loadAll();
+
+  Future<void> add(RegisteredPixela registration) async {
+    await ref.read(pixelaRegistrationStoreProvider).save(registration);
+    ref.invalidateSelf();
+    await future;
+  }
+
+  Future<void> remove(String udn) async {
+    await ref.read(pixelaRegistrationStoreProvider).remove(udn);
+    ref.invalidateSelf();
+    await future;
+  }
+}
+
+final pixelaRegistrationsProvider =
+    AsyncNotifierProvider<PixelaRegistrationsNotifier,
+        List<RegisteredPixela>>(PixelaRegistrationsNotifier.new);
+
+/// Host of the selected PIXELA tuner. Independent of the nasne
+/// selection (design section 2.2); persisted in the key-value
+/// store under its own key.
+class SelectedPixelaHostNotifier extends Notifier<String?> {
+  static const _key = 'selected_pixela_host';
+
+  @override
+  String? build() {
+    final store = ref.watch(keyValueStoreProvider);
+    Future.microtask(() async {
+      final value = await store.read(_key);
+      if (value != null && state == null) state = value;
+    });
+    return null;
+  }
+
+  Future<void> select(String? host) async {
+    state = host;
+    final store = ref.read(keyValueStoreProvider);
+    if (host == null) {
+      await store.delete(_key);
+    } else {
+      await store.write(_key, host);
+    }
+  }
+}
+
+final selectedPixelaHostProvider =
+    NotifierProvider<SelectedPixelaHostNotifier, String?>(
+  SelectedPixelaHostNotifier.new,
+);
+
+/// The PIXELA registration the UI currently operates on.
+final selectedPixelaProvider = Provider<RegisteredPixela?>((ref) {
+  final registrations = ref.watch(pixelaRegistrationsProvider).value;
+  if (registrations == null || registrations.isEmpty) return null;
+  final host = ref.watch(selectedPixelaHostProvider);
+  for (final r in registrations) {
+    if (r.host == host) return r;
+  }
+  return registrations.first;
+});
+
 /// The registration the UI currently operates on.
 final selectedRegistrationProvider = Provider<RegisteredNasne?>((ref) {
   final registrations = ref.watch(registrationsProvider).value;

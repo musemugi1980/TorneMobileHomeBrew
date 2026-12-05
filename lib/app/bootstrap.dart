@@ -16,6 +16,7 @@ import 'variant.dart';
 
 /// File and directory names used inside the store directory.
 const registrationFileName = 'registrations.json';
+const pixelaRegistrationFileName = 'pixela_registrations.json';
 const keyValueFileName = 'key_values.json';
 const channelCacheFileName = 'channel_cache.json';
 const epgCacheFileName = 'epg_cache.json';
@@ -45,6 +46,9 @@ ProviderContainer fileStoreContainer(
       androidSdkIntProvider.overrideWithValue(androidSdkInt),
       registrationStoreProvider.overrideWithValue(
         JsonFileRegistrationStore(file(registrationFileName)),
+      ),
+      pixelaRegistrationStoreProvider.overrideWithValue(
+        JsonFilePixelaRegistrationStore(file(pixelaRegistrationFileName)),
       ),
       keyValueStoreProvider.overrideWithValue(
         JsonFileKeyValueStore(file(keyValueFileName)),
