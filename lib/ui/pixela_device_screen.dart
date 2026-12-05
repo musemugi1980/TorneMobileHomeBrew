@@ -14,6 +14,7 @@ import '../app/providers.dart';
 import '../core/core.dart';
 import 'error_messages.dart';
 import 'pixela_credential_screen.dart';
+import 'pixela_live_screen.dart';
 import 'widgets.dart';
 
 class PixelaDeviceScreen extends ConsumerStatefulWidget {
@@ -192,6 +193,20 @@ class _PixelaDeviceScreenState extends ConsumerState<PixelaDeviceScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                FilledButton.icon(
+                  onPressed: _busy
+                      ? null
+                      : () => Navigator.push(
+                            context,
+                            MaterialPageRoute<void>(
+                              builder: (_) => PixelaLiveScreen(
+                                  registration: widget.registration),
+                            ),
+                          ),
+                  icon: const Icon(Icons.play_arrow),
+                  label: const Text('ライブ視聴'),
+                ),
+                const SizedBox(height: 8),
                 FilledButton.icon(
                   onPressed: _busy || !_hasKeys ? null : _pair,
                   icon: const Icon(Icons.link),
