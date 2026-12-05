@@ -73,14 +73,17 @@ class _PixelaDeviceScreenState extends ConsumerState<PixelaDeviceScreen> {
       setState(() => _state = state);
     } on NasneError catch (e) {
       if (!mounted) return;
-      setState(() => _stateError = userMessageForError(e));
+      setState(() => _stateError = errorDetailText(e));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
   Future<void> _pair() async {
-    setState(() => _busy = true);
+    setState(() {
+      _busy = true;
+      _stateError = null;
+    });
     try {
       final keys = await ref.read(atdrmKeyStoreProvider).load();
       if (keys == null) {
@@ -105,9 +108,11 @@ class _PixelaDeviceScreenState extends ConsumerState<PixelaDeviceScreen> {
       await _refresh();
     } on NasneError catch (e) {
       if (!mounted) return;
+      setState(() => _stateError = errorDetailText(e));
       showSnack(context, userMessageForError(e));
     } on AtdrmException catch (e) {
       if (!mounted) return;
+      setState(() => _stateError = '$e');
       showSnack(context, 'ペアリングに失敗しました (atDRM code ${e.code})');
     } finally {
       if (mounted) setState(() => _busy = false);
