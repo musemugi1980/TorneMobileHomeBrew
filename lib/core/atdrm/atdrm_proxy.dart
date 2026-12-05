@@ -18,6 +18,7 @@ import '../errors.dart';
 import 'atdrm_crypto.dart';
 import 'atdrm_stream.dart';
 import 'pairing.dart';
+import 'ts_table_patch.dart';
 
 /// The device answered the stream GET with a non-200 status.
 /// The engine treats 503 as "session no longer accepted" and
@@ -91,11 +92,23 @@ class AtdrmProxy {
     final syncTail = BytesBuilder();
     var syncPackets = 0;
     var syncOk = 0;
+    // The delivered PMT does not describe the PIDs that carry
+    // the elementary streams (measured on the real device);
+    // rewrite it to match the stream before serving.
+    final patcher = TsTablePatcher();
+    var patchLogged = false;
 
     void addPlain(Uint8List pt) {
-      plain.add(pt);
-      plainBytes += pt.length;
-      syncTail.add(pt);
+      final patched = patcher.feed(pt);
+      final summary = patcher.patchSummary;
+      if (summary != null && !patchLogged) {
+        patchLogged = true;
+        diag(DiagCategory.playback, summary);
+      }
+      if (patched.isEmpty) return;
+      plain.add(patched);
+      plainBytes += patched.length;
+      syncTail.add(patched);
       final all = syncTail.takeBytes();
       final whole = all.length ~/ 188 * 188;
       for (var off = 0; off < whole; off += 188) {

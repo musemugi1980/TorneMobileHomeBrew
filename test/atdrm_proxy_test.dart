@@ -118,7 +118,9 @@ void main() {
     final baseKey = List.generate(16, (i) => 0x90 + i);
     const period = 160;
     final header = _headerBlock(period, baseKey);
-    final plainBody = Uint8List(160 * 2 + 176);
+    // A whole number of TS packets: the proxy's table patcher
+    // forwards complete 188-byte packets only.
+    final plainBody = Uint8List(188 * 4);
     for (var i = 0; i < plainBody.length; i++) {
       plainBody[i] = i % 188 == 0 ? 0x47 : (i * 13 + 5) & 0xff;
     }

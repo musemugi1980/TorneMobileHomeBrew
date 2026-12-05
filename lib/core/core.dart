@@ -43,6 +43,7 @@ export 'atdrm/atdrm_env.dart';
 export 'atdrm/atdrm_key_store.dart';
 export 'atdrm/atdrm_stream.dart';
 export 'atdrm/atdrm_proxy.dart';
+export 'atdrm/ts_table_patch.dart';
 export 'atdrm/pairing.dart';
 export 'atdrm/tuner_control.dart';
 export 'dtcp/dtcp_crypto.dart';
