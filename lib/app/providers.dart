@@ -137,6 +137,18 @@ final pixelaRegistrationStoreProvider = Provider<PixelaRegistrationStore>(
   (ref) => InMemoryPixelaRegistrationStore(),
 );
 
+/// Pairing sessions live in secure storage (design section 3.2);
+/// there is no file-backed variant to override.
+final pairingSessionStoreProvider = Provider<PairingSessionStore>(
+  (ref) => SecurePairingSessionStore(),
+);
+
+final pixelaPairingServiceProvider = Provider<PixelaPairingService>(
+  (ref) => PixelaPairingService(
+    soap: SoapTransport(client: ref.watch(httpClientProvider)),
+  ),
+);
+
 /// Defaults to in-memory; the app entry point overrides this with a
 /// file-backed store in the documents directory (app/bootstrap.dart).
 final registrationStoreProvider = Provider<RegistrationStore>(
