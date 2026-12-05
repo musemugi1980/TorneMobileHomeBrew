@@ -41,6 +41,7 @@ export 'atdrm/atdrm_candidates.dart';
 export 'atdrm/atdrm_crypto.dart';
 export 'atdrm/atdrm_env.dart';
 export 'atdrm/atdrm_key_store.dart';
+export 'atdrm/atdrm_stream.dart';
 export 'atdrm/pairing.dart';
 export 'dtcp/dtcp_crypto.dart';
 export 'dtcp/dtcp_proxy.dart';
