@@ -149,6 +149,33 @@ final pixelaPairingServiceProvider = Provider<PixelaPairingService>(
   ),
 );
 
+/// The PIXELA live catalog for one registered tuner (design
+/// section 5). The SOAP transport carries its own client so the
+/// Browse calls share the pairing calls' connection behaviour.
+final pixelaLiveCatalogProvider =
+    Provider.family<PixelaLiveCatalog, RegisteredPixela>(
+  (ref, registration) => PixelaLiveCatalog(
+    registration: registration,
+    discovery: ref.watch(pixelaDiscoveryServiceProvider),
+    soap: SoapTransport(client: ref.watch(httpClientProvider)),
+  ),
+);
+
+/// The PIXELA live playback engine for one registered tuner.
+final pixelaPlaybackEngineProvider =
+    Provider.family<PixelaPlaybackEngine, RegisteredPixela>(
+  (ref, registration) => PixelaPlaybackEngine(
+    registration: registration,
+    discovery: ref.watch(pixelaDiscoveryServiceProvider),
+    keyStore: ref.watch(atdrmKeyStoreProvider),
+    pairingService: ref.watch(pixelaPairingServiceProvider),
+    sessionStore: ref.watch(pairingSessionStoreProvider),
+    tunerControl: PixelaTunerControl(
+      soap: SoapTransport(client: ref.watch(httpClientProvider)),
+    ),
+  ),
+);
+
 /// Defaults to in-memory; the app entry point overrides this with a
 /// file-backed store in the documents directory (app/bootstrap.dart).
 final registrationStoreProvider = Provider<RegistrationStore>(

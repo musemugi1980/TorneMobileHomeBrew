@@ -1,0 +1,256 @@
+/// PIXELA live viewing (docs/pixela-support-design.md section
+/// 5): the channel catalog over ContentDirectory Browse and the
+/// playback engine running the measured start sequence —
+/// pairing ladder, transcode read, tuning, lock check, then the
+/// AT-header stream GET through the decrypting loopback proxy.
+/// Terrestrial (tb) only in this phase; BS/CS tuning semantics
+/// are unmeasured.
+library;
+
+import 'dart:async';
+
+import '../atdrm/atdrm_key_store.dart';
+import '../atdrm/atdrm_proxy.dart';
+import '../atdrm/pairing.dart';
+import '../atdrm/tuner_control.dart';
+import '../errors.dart';
+import '../models/device.dart';
+import '../models/live_channel.dart';
+import '../models/title.dart';
+import '../parsing/didl.dart';
+import '../transport/soap_transport.dart';
+import 'interfaces.dart';
+import 'pixela_registration.dart';
+
+const String _contentDirectoryServiceType =
+    'urn:schemas-upnp-org:service:ContentDirectory:1';
+
+/// The terrestrial wave container's ObjectID (measured).
+const String pixelaTerrestrialContainerId = '10';
+
+/// Opens a decrypted loopback stream for one viewing. The
+/// engine's seam for tests; the default is [AtdrmProxy.connect].
+typedef PixelaStreamConnector = Future<PlaybackSession> Function({
+  required String host,
+  required int port,
+  required String requestTarget,
+  required PairingSession session,
+});
+
+/// The ContentDirectory Browse the catalog walks.
+class PixelaLiveCatalog implements LiveCatalogService {
+  PixelaLiveCatalog({
+    required this.registration,
+    required this.discovery,
+    SoapTransport? soap,
+  }) : _soap = soap ?? SoapTransport();
+
+  final RegisteredPixela registration;
+  final DiscoveryService discovery;
+  final SoapTransport _soap;
+
+  Future<String> _browse(Uri cdsUrl, String objectId, String flag) async {
+    final resp = await _soap.call(
+      controlUrl: cdsUrl,
+      serviceType: _contentDirectoryServiceType,
+      action: 'Browse',
+      args: {
+        'ObjectID': objectId,
+        'BrowseFlag': flag,
+        'Filter': '*',
+        'StartingIndex': '0',
+        'RequestedCount': '0',
+        'SortCriteria': '',
+      },
+    );
+    final result = resp.values['Result'];
+    if (result == null) {
+      throw NasneError.parse('pixela:browse', cause: 'missing Result');
+    }
+    return result;
+  }
+
+  @override
+  Future<List<LiveBand>> listLiveChannels() async {
+    final device = await discovery
+        .describe(SoapPixelaRegistrationService.descriptionUrl(
+            registration.host));
+    final cdsUrl = device.controlUrl(_contentDirectoryServiceType);
+    if (cdsUrl == null) {
+      throw NasneError.parse('pixela:browse',
+          cause: 'ContentDirectory service not in the description');
+    }
+    var bandTitle = '地上デジタル';
+    try {
+      final meta = parseDidl(
+          await _browse(cdsUrl, pixelaTerrestrialContainerId,
+              'BrowseMetadata'),
+          'pixela:browse');
+      if (meta.containers.isNotEmpty && meta.containers.first.title.isNotEmpty) {
+        bandTitle = meta.containers.first.title;
+      }
+    } on NasneError {
+      // The container title is decoration; the children are not.
+    }
+    final doc = parseDidl(
+        await _browse(cdsUrl, pixelaTerrestrialContainerId,
+            'BrowseDirectChildren'),
+        'pixela:browse');
+    return [
+      LiveBand(
+        containerId: pixelaTerrestrialContainerId,
+        title: bandTitle,
+        channels: [
+          for (final item in doc.items)
+            if (item.res.isNotEmpty) liveChannelFromDidl(item),
+        ],
+      ),
+    ];
+  }
+}
+
+/// The PIXELA live playback engine (design section 5).
+class PixelaPlaybackEngine implements PlaybackEngine {
+  PixelaPlaybackEngine({
+    required this.registration,
+    required this.discovery,
+    required this.keyStore,
+    required this.pairingService,
+    required this.sessionStore,
+    PixelaTunerControl? tunerControl,
+    PixelaStreamConnector? streamConnector,
+    this.lockPollInterval = const Duration(seconds: 1),
+    this.lockPollAttempts = 10,
+  })  : _tuner = tunerControl ?? PixelaTunerControl(),
+        _connect = streamConnector ??
+            (({required host, required port, required requestTarget,
+                    required session}) async =>
+                _ProxySession(await AtdrmProxy.connect(
+                  host: host,
+                  port: port,
+                  requestTarget: requestTarget,
+                  session: session,
+                )));
+
+  final RegisteredPixela registration;
+  final DiscoveryService discovery;
+  final AtdrmKeyStore keyStore;
+  final PixelaPairingService pairingService;
+  final PairingSessionStore sessionStore;
+  final Duration lockPollInterval;
+  final int lockPollAttempts;
+  final PixelaTunerControl _tuner;
+  final PixelaStreamConnector _connect;
+
+  @override
+  bool get isSupported => true;
+
+  @override
+  Future<PlaybackSession> startPlayback(RecordedTitle title, TitleRes res) {
+    throw NasneError.unsupported('pixela:playback',
+        detail: 'PIXELA の録画再生は未対応です');
+  }
+
+  @override
+  Future<PlaybackSession> startLivePlayback(
+      LiveChannel channel, TitleRes res) async {
+    final keys = await keyStore.load();
+    if (keys == null) {
+      throw NasneError.validation(
+        'pixela:playback',
+        'PIXELA 資格情報がインポートされていません。設定画面の'
+            '「PIXELA 資格情報」からインポートしてください。',
+      );
+    }
+    final device = await discovery
+        .describe(SoapPixelaRegistrationService.descriptionUrl(
+            registration.host));
+    final controlUrl = device.controlUrl(pixelaAirTunerControlServiceType);
+    if (controlUrl == null) {
+      throw NasneError.parse('pixela:playback',
+          cause: 'X_AirTunerControl service not in the description');
+    }
+    var session = await pairingService.ensurePaired(
+      controlUrl: controlUrl,
+      keys: keys,
+      store: sessionStore,
+      udn: registration.udn,
+    );
+    try {
+      return await _open(session, controlUrl, res);
+    } on AtdrmUpstreamException catch (e) {
+      if (e.statusCode != 503) {
+        throw NasneError.http(e.statusCode, 'atdrm:stream');
+      }
+      // 503: the device no longer accepts this session. Run the
+      // ladder once more, all the way to a full pairing, then
+      // retry the stream once (design section 5).
+      session = await pairingService.fullPairing(
+          controlUrl: controlUrl, keys: keys);
+      await sessionStore.save(registration.udn, session, keys);
+      try {
+        return await _open(session, controlUrl, res);
+      } on AtdrmUpstreamException catch (e2) {
+        throw NasneError.http(e2.statusCode, 'atdrm:stream');
+      }
+    }
+  }
+
+  Future<PlaybackSession> _open(
+      PairingSession session, Uri controlUrl, TitleRes res) async {
+    final setting = await _tuner.getTranscodeSetting(controlUrl);
+    final resUri = Uri.parse(res.url);
+    final path = resUri.path;
+    // The res path embeds wave and frequency: /live.TB.557.…
+    final parts = path.split('.');
+    if (parts.length < 3) {
+      throw NasneError.parse('pixela:playback',
+          cause: 'res path carries no wave/frequency: $path');
+    }
+    final wave = parts[1].toLowerCase();
+    final frequency = int.tryParse(parts[2]);
+    if (frequency == null) {
+      throw NasneError.parse('pixela:playback',
+          cause: 'res path frequency is not a number: $path');
+    }
+    await _tuner.setTuning(controlUrl,
+        broadcastWave: wave, frequencyMHz: frequency);
+    // Lock check: poll the OFDM C/N. No lock within the window
+    // does not abort the start — the measured flow tries the
+    // stream anyway and lets its status speak.
+    for (var i = 0; i < lockPollAttempts; i++) {
+      final cn = await _tuner.getOfdmCn(controlUrl);
+      if (cn != null && cn != 0) break;
+      if (i + 1 < lockPollAttempts) {
+        await Future<void>.delayed(lockPollInterval);
+      }
+    }
+    final target = '${path.substring(1)}'
+        '&resolution=${setting.resolution}'
+        '&videoBitrate=${setting.videoBitrate}'
+        '&dualMono=LL&deliverymode=inside';
+    return _connect(
+      host: resUri.host,
+      port: resUri.port,
+      requestTarget: target,
+      session: session,
+    );
+  }
+}
+
+class _ProxySession implements PlaybackSession {
+  _ProxySession(this._proxy);
+
+  final AtdrmProxy _proxy;
+  bool _stopped = false;
+
+  @override
+  Uri get mediaUri => _proxy.uri;
+
+  @override
+  Future<void> stop() async {
+    if (_stopped) return;
+    _stopped = true;
+    await _proxy.stop();
+  }
+}
