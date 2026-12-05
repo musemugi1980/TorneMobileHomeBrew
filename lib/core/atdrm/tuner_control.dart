@@ -74,10 +74,13 @@ class PixelaTunerControl {
   /// X_GetOfdmTunerInfo's C/N value; null when the device did
   /// not report a parseable one. A nonzero C/N is the lock
   /// signal the measured flow polls for.
+  ///
+  /// Called with NO arguments: that is the measured-good form.
+  /// The SCPD lists a BroadcastWave in-argument, but the real
+  /// device faults (501 Action Failed) when it is sent
+  /// (confirmed on the TV06, 2026-12-05).
   Future<double?> getOfdmCn(Uri controlUrl) async {
-    final values = await _call(controlUrl, 'X_GetOfdmTunerInfo', {
-      'BroadcastWave': 'tb',
-    });
+    final values = await _call(controlUrl, 'X_GetOfdmTunerInfo', {});
     return double.tryParse(values['Cn'] ?? '');
   }
 }
