@@ -55,6 +55,7 @@ export 'services/live_catalog.dart';
 export 'services/metadata.dart';
 export 'services/paged_list.dart';
 export 'services/playback.dart';
+export 'services/pixela_registration.dart';
 export 'services/registration.dart';
 export 'services/schedule_service.dart';
 export 'services/settings.dart';
