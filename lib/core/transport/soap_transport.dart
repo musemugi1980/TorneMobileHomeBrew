@@ -70,6 +70,14 @@ class SoapTransport {
             headers: {
               'Content-Type': 'text/xml; charset="utf-8"',
               'SOAPAction': '"$serviceType#$action"',
+              // One connection per call: embedded UPnP stacks may
+              // drop a pooled keep-alive connection after the first
+              // response, which surfaces on the next request as
+              // "Connection closed before full header was received"
+              // (measured on the PIXELA X_AirTunerControl endpoint:
+              // X_RegistClientID succeeded, the following
+              // X_VerifyClientID died on the reused connection).
+              'Connection': 'close',
             },
             body: utf8.encode(body),
           )
