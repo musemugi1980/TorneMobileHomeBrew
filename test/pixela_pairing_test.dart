@@ -97,7 +97,7 @@ class _SoapDevice {
 
     if (body.contains('X_RegistClientID')) {
       registered = true;
-      return envelope('X_RegistClientID', '');
+      return envelope('X_RegistClientID', '<Res>1</Res><Clnum>1</Clnum>');
     }
     if (body.contains('X_VerifyClientID')) {
       return envelope('X_VerifyClientID',
