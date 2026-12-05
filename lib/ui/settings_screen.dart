@@ -68,7 +68,16 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final registrations = ref.watch(registrationsProvider);
     final selected = ref.watch(selectedRegistrationProvider);
     final pixelaRegistrations = ref.watch(pixelaRegistrationsProvider);
-    final selectedPixela = ref.watch(selectedPixelaProvider);
+    // The one device every tab operates on (design section
+    // 8.3): the registration rows of both kinds share this
+    // single radio selection.
+    final selectedDevice = ref.watch(selectedDeviceProvider);
+    bool isSelectedNasne(RegisteredNasne reg) =>
+        selectedDevice is SelectedNasneDevice &&
+        selectedDevice.registration.host == reg.host;
+    bool isSelectedPixela(RegisteredPixela reg) =>
+        selectedDevice is SelectedPixelaDevice &&
+        selectedDevice.registration.host == reg.host;
     final debugSettings = ref.watch(debugSettingsProvider);
     final storeDir = ref.watch(storeDirectoryProvider);
     return Scaffold(
@@ -80,7 +89,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           // (TvFocusAnchor) so D-pad traversal can scroll to both
           // ends of the list (plan 123; the footer below was
           // unreachable by remote before this, plan 121).
-          TvFocusAnchor(child: _sectionTitle(context, '登録済み nasne')),
+          TvFocusAnchor(child: _sectionTitle(context, '登録済みデバイス')),
           registrations.when(
             loading: () => const Padding(
               padding: EdgeInsets.all(24),
@@ -92,21 +101,16 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             ),
             data: (list) => Column(
               children: [
-                if (list.isEmpty)
-                  const Padding(
-                    padding: EdgeInsets.all(16),
-                    child: Text('登録済みの nasne はありません。下の「探す」か手動登録で追加してください。'),
-                  ),
                 for (final reg in list)
                   ListTile(
                     // Tapping the row selects the device, as the
                     // radio icon promises; the popup menu keeps
                     // the same action for discoverability.
-                    onTap: selected?.host == reg.host
+                    onTap: isSelectedNasne(reg)
                         ? null
                         : () => _onRegistrationAction('select', reg),
                     leading: Icon(
-                      selected?.host == reg.host
+                      isSelectedNasne(reg)
                           ? Icons.radio_button_checked
                           : Icons.radio_button_unchecked,
                     ),
@@ -117,7 +121,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       onSelected: (action) =>
                           _onRegistrationAction(action, reg),
                       itemBuilder: (context) => [
-                        if (selected?.host != reg.host)
+                        if (!isSelectedNasne(reg))
                           const PopupMenuItem(
                             value: 'select',
                             child: Text('この nasne を使う'),
@@ -140,6 +144,64 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               ],
             ),
           ),
+          // The PIXELA rows continue the same list (design
+          // section 8.3): one radio selection across both
+          // kinds. Discovery and manual registration stay in
+          // the PIXELA section below.
+          pixelaRegistrations.when(
+            loading: () => const SizedBox.shrink(),
+            error: (e, _) => Padding(
+              padding: const EdgeInsets.all(16),
+              child: Text(userMessageForError(e)),
+            ),
+            data: (list) => Column(
+              children: [
+                for (final reg in list)
+                  ListTile(
+                    onTap: isSelectedPixela(reg)
+                        ? null
+                        : () => _onPixelaRegistrationAction('select', reg),
+                    leading: Icon(
+                      isSelectedPixela(reg)
+                          ? Icons.radio_button_checked
+                          : Icons.radio_button_unchecked,
+                    ),
+                    title: Text(reg.friendlyName),
+                    subtitle: Text('${reg.host}\n${reg.modelName}'),
+                    isThreeLine: true,
+                    trailing: PopupMenuButton<String>(
+                      onSelected: (action) =>
+                          _onPixelaRegistrationAction(action, reg),
+                      itemBuilder: (context) => [
+                        const PopupMenuItem(
+                          value: 'detail',
+                          child: Text('詳細'),
+                        ),
+                        if (!isSelectedPixela(reg))
+                          const PopupMenuItem(
+                            value: 'select',
+                            child: Text('このチューナーを使う'),
+                          ),
+                        const PopupMenuItem(
+                          value: 'verify',
+                          child: Text('登録を検証'),
+                        ),
+                        const PopupMenuItem(
+                          value: 'remove',
+                          child: Text('登録を解除'),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          if ((registrations.value?.isEmpty ?? false) &&
+              (pixelaRegistrations.value?.isEmpty ?? false))
+            const Padding(
+              padding: EdgeInsets.all(16),
+              child: Text('登録済みのデバイスはありません。下の「探す」か手動登録で追加してください。'),
+            ),
           const Divider(),
           _sectionTitle(context, 'nasne を探す'),
           Padding(
@@ -350,62 +412,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           ),
           const Divider(),
           _sectionTitle(context, 'PIXELA チューナー'),
-          pixelaRegistrations.when(
-            loading: () => const Padding(
-              padding: EdgeInsets.all(24),
-              child: Center(child: CircularProgressIndicator()),
-            ),
-            error: (e, _) => Padding(
-              padding: const EdgeInsets.all(16),
-              child: Text(userMessageForError(e)),
-            ),
-            data: (list) => Column(
-              children: [
-                if (list.isEmpty)
-                  const Padding(
-                    padding: EdgeInsets.all(16),
-                    child: Text('登録済みの PIXELA チューナーはありません。下の「探す」か手動登録で追加してください。'),
-                  ),
-                for (final reg in list)
-                  ListTile(
-                    onTap: selectedPixela?.host == reg.host
-                        ? null
-                        : () => _onPixelaRegistrationAction('select', reg),
-                    leading: Icon(
-                      selectedPixela?.host == reg.host
-                          ? Icons.radio_button_checked
-                          : Icons.radio_button_unchecked,
-                    ),
-                    title: Text(reg.friendlyName),
-                    subtitle: Text('${reg.host}\n${reg.modelName}'),
-                    isThreeLine: true,
-                    trailing: PopupMenuButton<String>(
-                      onSelected: (action) =>
-                          _onPixelaRegistrationAction(action, reg),
-                      itemBuilder: (context) => [
-                        const PopupMenuItem(
-                          value: 'detail',
-                          child: Text('詳細'),
-                        ),
-                        if (selectedPixela?.host != reg.host)
-                          const PopupMenuItem(
-                            value: 'select',
-                            child: Text('このチューナーを使う'),
-                          ),
-                        const PopupMenuItem(
-                          value: 'verify',
-                          child: Text('登録を検証'),
-                        ),
-                        const PopupMenuItem(
-                          value: 'remove',
-                          child: Text('登録を解除'),
-                        ),
-                      ],
-                    ),
-                  ),
-              ],
-            ),
-          ),
+          // The registration list itself moved into the
+          // unified 登録済みデバイス section at the top
+          // (design section 8.3); discovery, manual
+          // registration and the credentials tile stay here.
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: Column(
@@ -728,6 +738,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           .register(device);
       await ref.read(registrationsProvider.notifier).add(registration);
       await ref.read(selectedHostProvider.notifier).select(registration.host);
+      await ref
+          .read(selectedDeviceKindProvider.notifier)
+          .select(SelectedDeviceKind.nasne);
       if (!mounted) return;
       showSnack(context, '登録しました: ${registration.host}');
     } on NasneError catch (e) {
@@ -764,6 +777,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     switch (action) {
       case 'select':
         await ref.read(selectedHostProvider.notifier).select(reg.host);
+        await ref
+            .read(selectedDeviceKindProvider.notifier)
+            .select(SelectedDeviceKind.nasne);
       case 'verify':
         try {
           final ok = await ref.read(registrationServiceProvider).verify(reg);
@@ -842,6 +858,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       await ref
           .read(selectedPixelaHostProvider.notifier)
           .select(registration.host);
+      await ref
+          .read(selectedDeviceKindProvider.notifier)
+          .select(SelectedDeviceKind.pixela);
       if (!mounted) return;
       showSnack(context, '登録しました: ${registration.host}');
     } on NasneError catch (e) {
@@ -888,6 +907,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         );
       case 'select':
         await ref.read(selectedPixelaHostProvider.notifier).select(reg.host);
+        await ref
+            .read(selectedDeviceKindProvider.notifier)
+            .select(SelectedDeviceKind.pixela);
       case 'verify':
         try {
           final ok =
