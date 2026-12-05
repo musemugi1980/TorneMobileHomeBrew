@@ -115,6 +115,28 @@ final registrationServiceProvider = Provider<RegistrationService>(
   (ref) => WebApiRegistrationService(client: ref.watch(httpClientProvider)),
 );
 
+/// PIXELA discovery is SSDP-only: the subnet scan's probe is the
+/// nasne WebAPI, which a PIXELA tuner never answers (design
+/// section 2.1).
+final pixelaDiscoveryServiceProvider = Provider<SsdpDiscoveryService>(
+  (ref) => SsdpDiscoveryService(
+    client: ref.watch(httpClientProvider),
+    lockGuard: MethodChannelMulticastLockGuard(),
+  ),
+);
+
+final pixelaRegistrationServiceProvider =
+    Provider<PixelaRegistrationService>(
+  (ref) =>
+      SoapPixelaRegistrationService(client: ref.watch(httpClientProvider)),
+);
+
+/// Defaults to in-memory; the app entry point overrides this with
+/// a file-backed store (app/bootstrap.dart).
+final pixelaRegistrationStoreProvider = Provider<PixelaRegistrationStore>(
+  (ref) => InMemoryPixelaRegistrationStore(),
+);
+
 /// Defaults to in-memory; the app entry point overrides this with a
 /// file-backed store in the documents directory (app/bootstrap.dart).
 final registrationStoreProvider = Provider<RegistrationStore>(
