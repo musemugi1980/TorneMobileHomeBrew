@@ -13,6 +13,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import '../diagnostics.dart';
 import '../errors.dart';
 import 'atdrm_crypto.dart';
 import 'atdrm_stream.dart';
@@ -31,14 +32,17 @@ class AtdrmUpstreamException implements Exception {
 }
 
 class AtdrmProxy {
-  AtdrmProxy._(this._socket, this._server, this._plain, this._subscription);
+  AtdrmProxy._(
+      this._socket, this._server, this._plain, this._subscription, this._diag);
 
   final Socket _socket;
   final HttpServer _server;
   final StreamController<Uint8List> _plain;
   final StreamSubscription<Uint8List>? _subscription;
+  final DiagLog _diag;
   bool _stopped = false;
   bool _served = false;
+  int _servedBytes = 0;
 
   /// The loopback URL the player reads.
   Uri get uri => Uri.parse('http://127.0.0.1:${_server.port}/stream.ts');
@@ -56,6 +60,7 @@ class AtdrmProxy {
     required String requestTarget,
     required PairingSession session,
     Duration timeout = const Duration(seconds: 20),
+    DiagLog diag = const DiagLog.none(),
   }) async {
     final socket = await Socket.connect(host, port, timeout: timeout);
     final nonce = session.clientId;
@@ -78,8 +83,21 @@ class AtdrmProxy {
     AtdrmStreamDecryptor? decryptor;
     HttpServer? server;
     StreamSubscription<Uint8List>? subscription;
+    var plainBytes = 0;
+    var nextPlainMark = 1 << 20;
+
+    void addPlain(Uint8List pt) {
+      plain.add(pt);
+      plainBytes += pt.length;
+      if (plainBytes >= nextPlainMark) {
+        diag(DiagCategory.playback,
+            'atdrm proxy: $plainBytes plain bytes decrypted');
+        nextPlainMark += 1 << 20;
+      }
+    }
 
     void fail(Object error) {
+      diag(DiagCategory.playback, 'atdrm proxy: failed: $error');
       if (!ready.isCompleted) {
         ready.completeError(error);
       } else if (!plain.isClosed) {
@@ -97,15 +115,18 @@ class AtdrmProxy {
         final info = parseAtdrmHeader(all.sublist(0, 188), requestTarget,
             session.p, nonce);
         decryptor = AtdrmStreamDecryptor.fromHeader(info, nonce);
+        diag(DiagCategory.playback,
+            'atdrm proxy: header ok, rotation period ${info.period}');
         if (all.length > 188) {
           final pt = decryptor!.decrypt(all.sublist(188));
-          if (pt.isNotEmpty) plain.add(pt);
+          if (pt.isNotEmpty) addPlain(pt);
         }
         // Header validated: the stream is real. Start serving.
         unawaited(() async {
           try {
             server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-            final proxy = AtdrmProxy._(socket, server!, plain, subscription);
+            final proxy =
+                AtdrmProxy._(socket, server!, plain, subscription, diag);
             server!.listen(proxy._handleRequest);
             ready.complete(proxy);
           } catch (e) {
@@ -115,7 +136,7 @@ class AtdrmProxy {
         return;
       }
       final pt = decryptor!.decrypt(data);
-      if (pt.isNotEmpty) plain.add(pt);
+      if (pt.isNotEmpty) addPlain(pt);
     }
 
     subscription = socket.listen(
@@ -138,6 +159,8 @@ class AtdrmProxy {
             final lines = headText.split('\r\n');
             final status =
                 int.tryParse(lines.first.split(' ').elementAt(1)) ?? 0;
+            diag(DiagCategory.network,
+                'atdrm proxy: upstream status $status, chunked follows');
             if (status != 200 && status != 206) {
               fail(AtdrmUpstreamException(status));
               return;
@@ -162,6 +185,8 @@ class AtdrmProxy {
       },
       onError: fail,
       onDone: () {
+        diag(DiagCategory.playback,
+            'atdrm proxy: upstream closed, $plainBytes plain bytes total');
         if (!ready.isCompleted) {
           fail(NasneError.unreachable('atdrm:stream',
               cause: 'device closed the connection before the header'));
@@ -197,6 +222,8 @@ class AtdrmProxy {
       return;
     }
     _served = true;
+    _diag(DiagCategory.playback,
+        'atdrm proxy: player request (${request.method})');
     final response = request.response;
     // Unbuffered: a live stream must reach the player as it
     // decrypts, not when a buffer happens to fill (the DTCP
@@ -205,9 +232,21 @@ class AtdrmProxy {
     response.headers.contentType = ContentType('video', 'MP2T');
     response.headers.set('Connection', 'close');
     try {
-      await response.addStream(_plain.stream);
+      // Headers out immediately, then each decrypted chunk
+      // with its own flush (the DTCP proxy's serving shape).
+      await response.flush();
+      await for (final chunk in _plain.stream) {
+        _servedBytes += chunk.length;
+        response.add(chunk);
+        await response.flush();
+      }
       await response.close();
-    } catch (_) {
+      _diag(DiagCategory.playback,
+          'atdrm proxy: serving completed, $_servedBytes bytes served');
+    } catch (e) {
+      _diag(DiagCategory.playback,
+          'atdrm proxy: serving ended with an error after '
+          '$_servedBytes bytes served: $e');
       // The player went away; tear the session down.
       unawaited(stop());
     }

@@ -173,6 +173,7 @@ final pixelaPlaybackEngineProvider =
     tunerControl: PixelaTunerControl(
       soap: SoapTransport(client: ref.watch(httpClientProvider)),
     ),
+    diag: ref.watch(diagLogProvider),
   ),
 );
 

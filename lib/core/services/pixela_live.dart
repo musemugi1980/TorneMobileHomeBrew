@@ -13,6 +13,7 @@ import '../atdrm/atdrm_key_store.dart';
 import '../atdrm/atdrm_proxy.dart';
 import '../atdrm/pairing.dart';
 import '../atdrm/tuner_control.dart';
+import '../diagnostics.dart';
 import '../errors.dart';
 import '../models/device.dart';
 import '../models/live_channel.dart';
@@ -121,6 +122,7 @@ class PixelaPlaybackEngine implements PlaybackEngine {
     PixelaStreamConnector? streamConnector,
     this.lockPollInterval = const Duration(seconds: 1),
     this.lockPollAttempts = 10,
+    this.diag = const DiagLog.none(),
   })  : _tuner = tunerControl ?? PixelaTunerControl(),
         _connect = streamConnector ??
             (({required host, required port, required requestTarget,
@@ -130,6 +132,7 @@ class PixelaPlaybackEngine implements PlaybackEngine {
                   port: port,
                   requestTarget: requestTarget,
                   session: session,
+                  diag: diag,
                 )));
 
   final RegisteredPixela registration;
@@ -139,6 +142,10 @@ class PixelaPlaybackEngine implements PlaybackEngine {
   final PairingSessionStore sessionStore;
   final Duration lockPollInterval;
   final int lockPollAttempts;
+
+  /// Diagnostics sink (stage transitions, codes, byte counts
+  /// and durations only — the diagnostics hard rule).
+  final DiagLog diag;
   final PixelaTunerControl _tuner;
   final PixelaStreamConnector _connect;
 
@@ -170,15 +177,19 @@ class PixelaPlaybackEngine implements PlaybackEngine {
       throw NasneError.parse('pixela:playback',
           cause: 'X_AirTunerControl service not in the description');
     }
+    diag(DiagCategory.playback, 'pixela live: start');
     var session = await pairingService.ensurePaired(
       controlUrl: controlUrl,
       keys: keys,
       store: sessionStore,
       udn: registration.udn,
     );
+    diag(DiagCategory.playback, 'pixela live: pairing ready');
     try {
       return await _open(session, controlUrl, res);
     } on AtdrmUpstreamException catch (e) {
+      diag(DiagCategory.playback,
+          'pixela live: stream refused, HTTP ${e.statusCode}');
       if (e.statusCode != 503) {
         throw NasneError.http(e.statusCode, 'atdrm:stream');
       }
@@ -213,8 +224,13 @@ class PixelaPlaybackEngine implements PlaybackEngine {
       throw NasneError.parse('pixela:playback',
           cause: 'res path frequency is not a number: $path');
     }
+    diag(DiagCategory.playback,
+        'pixela live: transcode ${setting.resolution} / '
+        '${setting.videoBitrate}');
     await _tuner.setTuning(controlUrl,
         broadcastWave: wave, frequencyMHz: frequency);
+    diag(DiagCategory.playback,
+        'pixela live: tuned $wave $frequency MHz');
     // Lock check: poll the OFDM C/N. No lock within the window
     // does not abort the start — the measured flow tries the
     // stream anyway and lets its status speak. A fault during
@@ -231,21 +247,32 @@ class PixelaPlaybackEngine implements PlaybackEngine {
       } on NasneError {
         cn = null;
       }
-      if (cn != null && cn != 0) break;
+      if (cn != null && cn != 0) {
+        diag(DiagCategory.playback,
+            'pixela live: lock, C/N $cn (poll ${i + 1})');
+        break;
+      }
       if (i + 1 < lockPollAttempts) {
         await Future<void>.delayed(lockPollInterval);
+      } else {
+        diag(DiagCategory.playback,
+            'pixela live: no lock within the poll window; '
+            'trying the stream anyway');
       }
     }
     final target = '${path.substring(1)}'
         '&resolution=${setting.resolution}'
         '&videoBitrate=${setting.videoBitrate}'
         '&dualMono=LL&deliverymode=inside';
-    return _connect(
+    final playback = await _connect(
       host: resUri.host,
       port: resUri.port,
       requestTarget: target,
       session: session,
     );
+    diag(DiagCategory.playback,
+        'pixela live: stream open at ${playback.mediaUri}');
+    return playback;
   }
 }
 
