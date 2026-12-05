@@ -22,6 +22,7 @@ import 'antenna_monitor_screen.dart';
 import 'app_icon_screen.dart';
 import 'dtcp_credential_screen.dart';
 import 'pixela_credential_screen.dart';
+import 'pixela_device_screen.dart';
 import 'epg_hidden_genres_screen.dart';
 import 'epg_reserved_style.dart';
 import 'error_messages.dart';
@@ -382,6 +383,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       onSelected: (action) =>
                           _onPixelaRegistrationAction(action, reg),
                       itemBuilder: (context) => [
+                        const PopupMenuItem(
+                          value: 'detail',
+                          child: Text('詳細'),
+                        ),
                         if (selectedPixela?.host != reg.host)
                           const PopupMenuItem(
                             value: 'select',
@@ -874,6 +879,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   Future<void> _onPixelaRegistrationAction(
       String action, RegisteredPixela reg) async {
     switch (action) {
+      case 'detail':
+        await Navigator.push(
+          context,
+          MaterialPageRoute<void>(
+            builder: (_) => PixelaDeviceScreen(registration: reg),
+          ),
+        );
       case 'select':
         await ref.read(selectedPixelaHostProvider.notifier).select(reg.host);
       case 'verify':
