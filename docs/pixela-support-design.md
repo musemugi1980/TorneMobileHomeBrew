@@ -1,0 +1,299 @@
+# PIXELA チューナー対応 設計書
+
+状態: 設計確定 (2026-12-05)。実装はまだ行っていない。
+対象: PIXELA 製エリアフリーチューナー (X_AirTunerControl を持つ機種)。
+実機検証の土台は SB-TV06-WRIP (POE-BR310L-SB1、ファームウェア 1.0.2 r1) で、
+ペアリング・選局・配信復号まで成立確認済み。
+本書の値・手順はすべて実測ベースで、未実測のものは「未確定事項」に明記する。
+
+## 0. 前提と原則
+
+- ライブ配信は DTCP-IP ではない。機器の res は独自形式
+  (protocolInfo `http-get:*:video/X-atd1:*`) で、門番は atDRM ペアリング。
+  pydtcpip / 既存 DTCP-IP 経路はライブには使えない。
+- PIXELA 資格情報 (K_int / K_STORE) はアプリに同梱しない (AGENTS.md §5 と同じ原則)。
+  利用者が用意した `atdrm.env` を、設定画面からインポートする。
+- 実装範囲は実機で実測できたものだけ (AGENTS.md §6)。
+- nasne 側の既存機能・画面構成には手を入れない。PIXELA は独立した節・
+  独立したモジュールとして追加する。
+
+## 1. 設定画面 (PIXELA 独立セクション)
+
+現行の設定画面 (lib/ui/settings_screen.dart) は上から
+「登録済み nasne / nasne を探す / 手動登録 / 番組表 / 再生 /
+録画再生 (DTCP-IP) / デバッグ / 起動」の構成。
+
+決定: 「録画再生 (DTCP-IP)」節と「デバッグ」節の間に、新節
+**「PIXELA チューナー」** を追加する。nasne 節は無傷。
+この節に将来並ぶ項目:
+
+- PIXELA 資格情報 (Phase 1 で先行実装)
+- 登録済み PIXELA チューナー / PIXELA チューナーを探す / 手動登録 (Phase 2)
+- ライブ画質 (Phase 4、§5)
+
+機器単位のペアリング状態はこの節ではなく、登録済み機器の詳細側に置く (§4)。
+
+### 1.1 PIXELA 資格情報 (インポート画面)
+
+名称は利用者向けに「PIXELA 資格情報」で統一する
+(DTCP-IP 資格情報と並びを揃える。内部モジュール名は atDRM のまま)。
+
+画面 `PixelaCredentialScreen` は既存 `DtcpCredentialScreen` の完全ミラー:
+
+- 状態表示 (未インポート / インポート済み)
+- ファイルを選択 (file_picker)
+- Downloads から探す (`atdrm.env` を候補として自動表示。
+  既存 lib/app/credential_downloads.dart の仕組みを流用)
+- テキストで入力する (K_int / K_STORE、各 16 バイトを hex で)
+- 保存 / 保存済みの削除 (確認ダイアログ付き)
+- 「用意のしかた」文言は PIXELA 資格情報版に差し替える
+  (利用者が用意したファイルを読み込む、と案内する)
+
+ファイル形式 `atdrm.env`:
+
+```text
+ATDRM_K_INT=<32 hex chars>
+ATDRM_K_STORE=<32 hex chars>
+```
+
+K_STORE は本来 printable ASCII の 16 バイトだが、env 上は hex で統一する
+(抽出ツールの出力形式に合わせる。ASCII 直書きは受け付けない)。
+
+検証の限界 (重要): DTLA ペアと違い、PIXELA 資格情報はローカルで真贋検証できない。
+保存時にできるのは「各 16 バイトであること」と
+「K_STORE が復号後に printable ASCII であること」まで。
+本当の検証は実機ペアリングの成否が初回になる。
+UI 文言も「保存できた = 正しい」ではない前提で書く。
+
+保存: flutter_secure_storage (iOS Keychain / Android Keystore) に専用キーで格納し、
+DTCP-IP 資格情報とは独立に共存させる (片方の削除が他方に影響しない)。
+インポート後は元ファイルをアプリ側に保持しない。
+値そのものをログ・コミット・画面表示に出さない (AGENTS.md §5)。
+
+実装配置:
+
+- `lib/core/atdrm/atdrm_env.dart` — parser。
+  既存 `lib/core/dtcp/credentials_env.dart` と同じ寛容さ
+  (コメント / 空行 / CRLF / `export ` / 引用符 / BOM 許容、
+  エラー文に値を出さない)。配置は dtcp/ ではなく新設 atdrm/
+  (atDRM は DTCP ではないので混ぜない)。
+- `lib/core/atdrm/atdrm_key_store.dart` — store
+  (CredentialStore と同型の interface + Secure 実装 + InMemory 実装)。
+- `lib/ui/pixela_credential_screen.dart` — 上記ミラー画面。
+- テスト: parser の単体テストを credentials_env のテストから移植する。
+  テスト値はダミーのみ。
+
+AGENTS.md §5 (資格情報の扱い) の対象に PIXELA 資格情報も含める追記を、
+Phase 1 の実装コミットで行う。
+
+## 2. 機器の発見と登録
+
+### 2.1 発見
+
+既存の発見は汎用に作られている: SSDP `MediaServer:1` 検索 →
+description 取得 → `NasneDevice` にパース (services マップ付き) →
+`modelName == 'nasne'` で濾過。PIXELA チューナーも MediaServer:1 で
+description を返すため、現状は濾過で捨てられているだけである。
+
+決定: 同じ発見・パースを流用し、識別条件を分ける。
+
+- PIXELA チューナーの識別は modelName 一覧ではなく、
+  **サービス `urn:schemas-pixela.jp:service:X_AirTunerControl:1` の有無**。
+  SB-TV06-WRIP (POE-BR310L-SB1)、POE-BR310L-SB2、PIX-BR310L、PIX-BR310W、
+  PIX-BR320、PIX-BR321、POE-BR100-YB1 (BMMPX1301) の全バリアントを
+  1 条件でカバーできる。
+- description パーサ (`parseDeviceDescription`) は現状 serialNumber を
+  読んでいないので、読み取りを追加する。
+
+### 2.2 登録
+
+nasne の登録は「description → MAC 取得 → PIN 導出 → PINVerify」で、
+永続化は `RegisteredNasne{host, udn, friendlyName, macAddr, registeredAt}`
+(PIN 自体は保存しない)。
+
+PIXELA には MAC/PIN の概念がない。対応付け:
+
+- 登録検証 = describe + X_AirTunerControl 確認 +
+  **`X_GetStateVersatile` の読み取り疎通 1 回**
+  (ペアリング不要で読めることは実測済み)。
+  「登録を検証」も同 SOAP の再読で対応する。
+- 永続化は新モデル `RegisteredPixela{host, udn, friendlyName, modelName,
+  serialNumber, registeredAt}`。秘密情報は含まない。
+- 同一 UDN の再登録は host を更新する (DHCP 変動対策、nasne と同じ考え方)。
+- 手動登録: ホスト入力 → `http://<host>:49152/description.xml` を取得して
+  識別する (TV06 で実測済みの経路)。nasne 式の固定 URL フォールバック
+  (`NasneDevice.direct` 相当) は作らない。
+- アクティブ選択: 「この PIXELA を使う」は nasne のアクティブ選択と
+  **独立**に 1 台を選ぶ。
+- ペアリングセッションは登録レコードに混ぜない (§3)。
+
+実装配置の目安: `lib/core/models/device.dart` に RegisteredPixela を追加、
+発見は `lib/core/services/discovery.dart` の識別分岐追加、
+登録サービスは RegistrationService の対向として
+`PixelaRegistrationService` を新設する。
+
+## 3. ペアリング / セッション管理
+
+### 3.1 実測済みフロー
+
+1. クライアント材料を生成する: K_caller (乱数 16B)、value (乱数)、
+   ClientID (= N、乱数 16B)、UID blob
+   (= AES-ECB(key=MD5(N‖K_int), K_caller))。
+2. `X_RegistClientID` で N を登録し、`X_VerifyClientID` で確認する
+   (Res / Clnum が返る)。
+3. Round 1: `X_RequestPairing` → P (16B)、token (32B)、
+   device_key (16B)、B_dev (64B) を得る。
+4. Round 2: `X_AuthenticatePairing` で相互認証を完了する。
+   以後のセッション再開は token を使った Round 2 のみ
+   (公式アプリの実セッションキャプチャでも開始はこれだった)。
+5. チューナー再起動後も、ペアリング済みセッションで配信が
+   成立することを実測済み (永続性あり)。
+
+配信時の ID/UID の向きに注意: 登録時と配信 GET ヘッダでは
+AT-ClientID / AT-ClientUID の中身が入れ替わる (実測済み)。
+
+### 3.2 保存形式
+
+決定: **identity は機器別**に持ち、ペアリングで生成・取得する材料一式
+(K_caller / value / ClientID / UID / P / token / device_key / B_dev) を
+1 セットとして、機器 UDN をキーに secure storage へ保存する。
+
+- P は **K_STORE で AES-ECB 暗号化してから**保存する
+  (公式アプリの保存方式の踏襲。K_STORE の実用途はこれだけであり、
+  secure storage 内でも二重防御になる)。
+  復号できないセッション (資格情報を差し替えた等) は破棄して
+  フルペアリングからやり直す。
+- セッションは資格情報と同様、値そのものをログに出さない。
+  デバッグログに出してよいのは段階遷移・応答コード・バイト数まで。
+
+### 3.3 状態表示と自動復旧
+
+- 状態は機器詳細で `X_VerifyClientID` を読んで表示する:
+  未登録 / ペアリング済み / 要再ペアリング。
+- 公式アプリがペアリングすると自社のクライアント登録が消えることを
+  実測している (登録直後 Res=1 / Clnum=4 → アプリ使用後 Res=0 / Clnum=0)。
+  「要再ペアリング」は異常ではなく通常起こりうる状態として扱う。
+- 視聴開始時の自動復旧ラダー:
+  1. token で Round 2 再開
+  2. ダメならフルペアリング (登録から全部)
+  3. ダメなら状態を表示して停止
+  通常はユーザー操作ゼロで復旧する。
+- ペアリングの前提: PIXELA 資格情報がインポート済みであること
+  (未インポートなら設定へ誘導)、同一 LAN 内であること
+  (:49152 への到達性)。
+- 解除: アプリ側はローカルセッションの削除のみ。
+  機器側には `X_DeleteClientID` (引数 Clid) / `X_ResetClientID` (引数 Key)
+  が SCPD に存在するが未実測なので、測るまでは使わない。
+
+実装配置: ペアリングのクライアント実装は `lib/core/atdrm/pairing.dart` に置く。
+暗号は既存依存の pointycastle (AES / MD5) で足りる。
+暗号処理にはオフラインの単体テストを付ける。
+
+## 4. 画質 (トランスコード)
+
+実測事実:
+
+- `X_GetTranscodeSetting` は Mode によらず機器の値を返す
+  (TV06: Resolution=1280x720、VideoBitrate=6000,6000,5500,5000、
+  DualMonoral=LL)。
+- 画質が実際に決まるのは配信 GET のクエリ:
+  `resolution=<値>&videoBitrate=<カンマ区切り全リスト>&dualMono=LL
+  &deliverymode=inside`。公式アプリは Get の値をそのまま送っており、
+  この形が冷えた状態 (チューナー再起動直後・初回アクセス) でも
+  HTTP 200 になることを実測済み。
+- `X_SetTranscodeSetting` は SCPD に存在する
+  (引数 Mode / Resolution / VideoBitrate / DualMonoral / Other、
+  Mode の許容値は immediately / download / waitTrigger) が未実測。
+- アプリのネイティブライブラリには `videoBitrate=THRU`
+  (トランスコードなしスルー) のクエリ断片があるが、未実測。
+
+決定:
+
+- 画質は **クライアント側のみ** で扱う。配信開始時に毎回アクティブ機器へ
+  `X_GetTranscodeSetting` を読み、返ってきた値で GET クエリを組み立てる。
+  1280x720 や 6000,6000,5500,5000 をハードコードしない
+  (他機種では違う値の可能性がある)。
+- 設定項目「ライブ画質」は PIXELA 節に置き、既定は
+  「標準 (機器の設定どおり)」= 実測済みの形。dualMono は LL 固定。
+- `X_SetTranscodeSetting` は機器全体に効く設定で挙動が未実測のため、
+  実機で測るまで使わない。THRU も同様に、実機で 200 + 復号を確認してから
+  選択肢に追加する。
+
+## 5. ライブ視聴フロー
+
+既存の再生アーキテクチャをそのまま型にする:
+
+- `LiveCatalogService` (チャンネル一覧) →
+  `PlaybackEngine.startLivePlayback(channel, res)` →
+  復号するループバックプロキシ → プレイヤー (media_kit) が
+  loopback URL を読む。チャンネル切替 = 旧セッション停止 + 新規開始
+  (PlaybackSession.stop は冪等) という規約も既にある。
+
+PIXELA 実装:
+
+1. 一覧: `PixelaLiveCatalog implements LiveCatalogService`。
+   ContentDirectory の波別コンテナ (tb=10 / bs=11 / cs=12) を Browse し、
+   既存の DIDL パーサで LiveChannel 化する。各アイテムの res URL は
+   `http://<host>:50125/live.TB.557.<...>.at1` 形式で、
+   波と周波数 (MHz) が URL 自体に埋まっている
+   (実測: 地デジ 21 件 / BS 44 件 / CS 56 件、全件に res URL あり)。
+2. 開始: `PixelaPlaybackEngine implements PlaybackEngine` が
+   実測済みシーケンスを実行する。
+   - ペアリング確認 (未完了なら §3.3 の復旧ラダー)
+   - token で Round 2 再開 (セッション開始)
+   - `X_GetTranscodeSetting` を読み画質クエリを構築 (§4)
+   - `X_SetTuning` (BroadcastWave + Frequency は **MHz**。地デジ ch27 = 557)
+   - `X_GetOfdmTunerInfo` でロック確認
+   - res URL へ AT ヘッダ付き GET
+     (ヘッダ形式・ID/UID の向きは実測どおり)
+3. 復号: `AtdrmProxy` (既存 DtcpProxy の対向)。
+   188 バイトの atDRM ヘッダを解析し (ヘッダ鍵 Kh = MD5(request target ‖ P))、
+   本文の回転キー復号で平文 TS を loopback 配信する。
+   プレイヤー側は無改造。復号の正しさは TS パケット同期で検証できる
+   (実測: 704/704 パケット同期)。
+4. 停止: 上流の切断のみ。機器側の停止アクションは未実測で、
+   実測時も切断で終了している。
+5. 503 が返ったら §3.3 のラダー (再認証 → フルペアリング) を
+   1 周だけ回してからエラーにする。
+
+入口と範囲:
+
+- 入口は登録済み PIXELA の詳細からの「ライブ視聴」。
+  一覧・詳細の画面部品は既存 LiveScreen を流用し、
+  カタログとエンジンだけ差し替える。
+- 初版の対象波は **地デジ (tb) のみ**。BS/CS は res URL が存在し
+  一覧も取得できるが、選局セマンティクス (周波数指定の意味) が
+  未実測のため、測ってから有効化する。
+- EPG は初版では扱わない。PIXELA 側の番組表取得
+  (`X_StartEpgScan` と EPG コンテナ) は未実測であり、
+  初版の一覧はチャンネル名 + 波のみ (放送中番組名は出さない)。
+  番組表は別フェーズとする。
+
+## 6. フェーズ計画
+
+- Phase 1: PIXELA 資格情報 (§1.1)。parser / store / インポート画面 /
+  parser テスト。AGENTS.md §5 への PIXELA 資格情報の追記もここで行う。
+- Phase 2: 発見・登録 (§2)。識別の分岐、serialNumber 読み取り、
+  RegisteredPixela、PIXELA 節への登録まわりの項目追加。
+- Phase 3: ペアリング (§3)。pairing.dart 移植 + オフラインテスト移植、
+  機器詳細への状態表示。
+- Phase 4: ライブ視聴 (§5、画質 §4 込み)。地デジのみ。
+  実機で成立確認できるまでは版数を上げない (AGENTS.md §3)。
+- Phase 5 以降の候補: BS/CS の選局実測と有効化、THRU の実測、
+  EPG 取得の実測、`X_SetTranscodeSetting` の挙動実測、
+  `X_DeleteClientID` による機器側解除の実測。
+
+## 7. 未確定事項 (推測で作らないもの)
+
+- `X_SetTranscodeSetting` の Mode (immediately / download / waitTrigger)
+  の意味と、公式アプリが使っているかどうか。
+- `videoBitrate=THRU` で配信が成立するか (スルー時の画質・形式含む)。
+- videoBitrate 単独値 (例: 6000 のみ) が冷えた状態で通るか。
+  全リストが既定という決定には影響しない。
+- BS/CS の X_SetTuning の周波数セマンティクスとロック確認手段
+  (X_GetOfdmTunerInfo は地デジ用)。
+- `X_DeleteClientID` / `X_ResetClientID` の引数形式と効果。
+- PIXELA 側 EPG の取得手順 (X_StartEpgScan 後の Browse 形式)。
+- 録画中などチューナー占有時のライブ開始の可否と、機器の応答。
+- 他機種 (PIX-BR320 等) の X_GetTranscodeSetting の返値と
+  X_AirTunerControl の有無以外の差異。
