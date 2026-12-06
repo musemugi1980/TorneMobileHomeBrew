@@ -57,13 +57,16 @@ class PixelaRecording {
 /// [PixelaRecording]. Only the fields the device was
 /// measured to report (design section 11.1) are read.
 PixelaRecording pixelaRecordingFromDidl(DidlItem item) {
-  final firstRes = item.res.isEmpty ? null : item.res.first;
+  // The main resource is the atDRM one when the item
+  // offers it (design section 12), else the first.
+  final mainRes = item.res.atdrmRes ??
+      (item.res.isEmpty ? null : item.res.first);
   return PixelaRecording(
     id: item.id,
     title: item.title,
     recordedAt: item.date == null ? null : DateTime.tryParse(item.date!),
-    duration: firstRes?.duration,
-    sizeBytes: firstRes?.cleartextSize ?? firstRes?.size,
+    duration: mainRes?.duration,
+    sizeBytes: mainRes?.cleartextSize ?? mainRes?.size,
     channelName: item.channelName,
     genre: item.properties['upnp:genre'],
     description: item.description,

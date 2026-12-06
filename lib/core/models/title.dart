@@ -277,4 +277,15 @@ extension TitleResListSelection on List<TitleRes> {
     }
     return null;
   }
+
+  /// The atDRM resource (PIXELA), when the item offers one
+  /// alongside other kinds (a PIX-BR310W lists a DTCP
+  /// resource next to it; design section 12). Playback on
+  /// a PIXELA tuner always uses this one.
+  TitleRes? get atdrmRes {
+    for (final r in this) {
+      if (r.protocolInfo.contains('X-atd1')) return r;
+    }
+    return null;
+  }
 }

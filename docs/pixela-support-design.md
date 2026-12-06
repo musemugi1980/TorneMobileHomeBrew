@@ -654,3 +654,46 @@ PIXELA 選択時は実データで置き換える。地デジのみ、閲覧専�
 - 対象外: 録画再生、録画の削除、BS/CS の録画
   (コンテナが地デジと同じ場所にあるか未確認の
   ため、録画コンテナの子はそのまま全部出す)。
+
+## 12. PIX-BR310W 対応 (Phase 9)
+
+### 12.1 実測 (2026-12-06、実機 PIX-BR310W)
+
+- PIX-BR310W (ファームウェア 1.0.1 r2) は
+  SB-TV06-WRIP と同じ 4 サービスを持ち、ステータス
+  取得と Browse がペアリングなしで通る (tunerctl で
+  実測)。発見・登録・ペアリングの経路は §2〜§3 の
+  まま使える見込み。
+- ただし ContentDirectory の DIDL が整形式 XML で
+  ない: res の protocolInfo 属性値の中に生の二重
+  引用符が入る (`CONTENTFORMAT="video/..."`) ため、
+  厳密な XML パーサは文書全体を弾く。tunerctl は
+  正規表現フォールバックで対応した (23a52e1)。
+- チャンネルアイテムは res を複数持ち、DTCP 用と
+  atDRM 用 (protocolInfo に `video/X-atd1`) が並ぶ。
+  再生に使うのは atDRM 用であり、先頭の res を
+  無条件に採ると DTCP 用を掴む (tunerctl の実測で
+  X-atd1 優先に変更済み)。
+
+### 12.2 設計
+
+- `parseDidl` にフォールバックを追加する: 厳密な
+  パースが失敗したら、正規表現で container / item を
+  拾う予備パーサに切り替える (tunerctl と同じ方針)。
+  予備パーサも同じ DidlDocument を返すので、利用側
+  (ライブカタログ、録画一覧) は無変更。属性値の
+  切り出しは素朴な正規表現のため、壊れた属性
+  (protocolInfo) は途中で切れることがあるが、
+  `X-atd1` の判定と URL・duration・size の読みには
+  足りる (実機 DIDL で確認した範囲)。
+- res の優先: `TitleRes` のリストに atDRM 用 res
+  (protocolInfo に `X-atd1` を含むもの) を引く
+  ゲッタを追加し、PIXELA のライブカタログは
+  atDRM 用を先頭に並べ替えてから LiveChannel に
+  変換する (既存の originalRes 選択がそのまま
+  atDRM 用に当たる)。録画の変換でも長さ・サイズは
+  atDRM 用 (無ければ先頭) から採る。
+- 対象外: 310W 実機でのペアリングと再生の確認
+  (機器側に再生できない理由は無いが、アプリ経由は
+  未検証)。予約・番組表は SB-TV06 と同じ経路で、
+  DIDL を使わないため変更なし。

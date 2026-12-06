@@ -143,6 +143,29 @@ void main() {
     expect(oldest.duration, const Duration(minutes: 30));
   });
 
+  test('a recording takes duration and size from the atDRM res',
+      () {
+    final doc = parseDidl(
+      '<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" '
+      'xmlns:dc="http://purl.org/dc/elements/1.1/" '
+      'xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/">'
+      '<item id="2001" parentID="20" restricted="1">'
+      '<dc:title>録画</dc:title>'
+      '<res protocolInfo="http-get:*:application/vnd.dtcp:*" '
+      'duration="0:10:00.000" size="111">'
+      'http://192.0.2.57:50125/dtcp/2001</res>'
+      '<res protocolInfo="http-get:*:video/X-atd1:*" '
+      'duration="0:30:00.000" size="222">'
+      'http://192.0.2.57:50125/rec/2001.at1</res>'
+      '</item>'
+      '</DIDL-Lite>',
+      'test',
+    );
+    final recording = pixelaRecordingFromDidl(doc.items.single);
+    expect(recording.duration, const Duration(minutes: 30));
+    expect(recording.sizeBytes, 222);
+  });
+
   testWidgets('the titles screen lists recordings and opens a detail',
       (tester) async {
     await tester.pumpWidget(
