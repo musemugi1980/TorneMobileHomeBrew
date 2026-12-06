@@ -23,7 +23,9 @@
 ///    pair plainly resumes — a non-letter byte >= 0x40
 ///    followed by a byte <= 0x3f forming a valid pair, or a
 ///    byte in 0x21-0x24 starting two valid pairs in a row
-///    (▽最新 after "ZIP!").
+///    after at least two singles (▽最新 after "ZIP!"; with
+///    a single-single run the 0x21 is itself the ！ single,
+///    as in "！！Ｈ／／ＰＥ" — TBS クーザ ev 5fa1).
 ///  * Two-byte (GL) characters never change the GR
 ///    invocation: alphanumeric GR singles stay live across
 ///    kanji pairs of any row (ＺＥＲＯ…ノーベル賞２０２６,
@@ -417,7 +419,7 @@ String decodePixelaEpgText(List<int> b) {
       }
       if (c >= 0x21 &&
           c <= 0x24 &&
-          runLen >= 1 &&
+          runLen >= 2 &&
           i + 3 < n &&
           _validPair(c, b[i + 1]) &&
           _validPair(b[i + 2], b[i + 3])) {
