@@ -103,6 +103,13 @@ class PixelaEpgGuideService {
                 description: r.description.isEmpty
                     ? null
                     : normalizeBroadcastText(r.description),
+                // The record trailer's primary genre slot,
+                // split into its ARIB level-1 / level-2
+                // nibbles, like the nasne parser's events.
+                genreLevel1:
+                    r.primaryGenre == null ? null : r.primaryGenre! >> 4,
+                genreLevel2:
+                    r.primaryGenre == null ? null : r.primaryGenre! & 0xf,
               ),
         ];
       }

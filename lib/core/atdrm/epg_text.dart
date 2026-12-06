@@ -2,18 +2,28 @@
 /// (docs/pixela-support-design.md section 9.2).
 ///
 /// The database's text is an ARIB STD-B24 dialect that the
-/// standard decoder ([decodeAribB24]) does not cover: GR bytes
-/// are single characters whose JIS X 0208 row is selected by
-/// state (row 4 hiragana by default, ESC | switches to row 5
-/// katakana, ESC } back to row 4), five GR bytes are punctuation
-/// in every row, SO starts a fullwidth alphanumeric run that the
-/// encoder often leaves unterminated (it ends when a kanji pair
-/// plainly resumes), and ESC ~ opens a row-3 (fullwidth ASCII)
-/// group that ends when its parentheses balance (a lone 0xAD
-/// right after a pair also ends it: that byte is the hiragana
-/// い, not the row-3 dash). Title and description are
-/// separated by ESC $ ; plus an optional SI and (0x7a, xx)
-/// attribute pairs.
+/// standard decoder ([decodeAribB24]) does not cover: GL pairs
+/// are JIS X 0208, GR bytes are single characters whose row is
+/// selected by state (row 4 hiragana by default, ESC | switches
+/// to row 5 katakana, ESC } back to row 4), SO starts a
+/// fullwidth alphanumeric run that the encoder often leaves
+/// unterminated (it ends when a kanji pair plainly resumes),
+/// and ESC ~ opens a row-3 (fullwidth ASCII) group that ends
+/// when its parentheses balance, at NSZ in the size-wrapped
+/// form, or when plain text plainly resumes (a lone 0xAD right
+/// after a pair also ends it: that byte is the hiragana い,
+/// not the row-3 dash).
+///
+/// SO/SI are GL-side shifts: the GR row persists across them
+/// (ニュース７'s ス, ラーメン after a [字] mark — both verified
+/// against the official app). ESC $ ) ; designates G1 to the
+/// ARIB additional character set for the rest of the text: an
+/// SO run under that designation carries two-byte additional
+/// characters (the [字] mark, ‼, …) instead of fullwidth
+/// ASCII. Without the designation, (0x7a, xx) / (0x7d, xx)
+/// pairs at segment boundaries are attributes, not text, and
+/// are skipped; inside the description the same pairs follow
+/// its ESC $ ; item separators.
 ///
 /// This is a port of the reference decoder written against the
 /// real device payload; the fixture test compares its output
@@ -81,47 +91,45 @@ bool _validPair(int b1, int b2) =>
     b2 <= 0x7e &&
     _jisChar(b1 - 0x20, b2 - 0x20) != null;
 
-/// Splits a record's text bytes into (title, description) at
-/// the ESC $ ; separator; the description side's optional SI
-/// and (0x7a, xx) attribute pairs are stripped. Records without
-/// the separator carry a single text (the title).
-({List<int> title, List<int> description}) splitPixelaEpgText(
-    List<int> text) {
-  var at = -1;
-  for (var i = 0; i + 2 < text.length; i++) {
-    if (text[i] == 0x1b && text[i + 1] == 0x24 && text[i + 2] == 0x3b) {
-      at = i;
-      break;
-    }
-  }
-  if (at < 0) return (title: text, description: const []);
-  var rest = text.sublist(at + 3);
-  if (rest.isNotEmpty && rest[0] == 0x0f) rest = rest.sublist(1);
-  while (rest.length >= 2 && rest[0] == 0x7a) {
-    rest = rest.sublist(2);
-  }
-  return (title: text.sublist(0, at), description: rest);
-}
-
 /// Decodes one side (title or description) of a record's text.
 /// Never throws; undecodable cells become '?', as in the
 /// reference decoder.
 String decodePixelaEpgText(List<int> b) {
   final out = StringBuffer();
   var i = 0;
-  var single = false; // inside a SO alphanumeric run
+  var single = false; // inside a SO run
+  var gaijiRun = false; // the SO run carries additional characters
+  var g1Gaiji = false; // G1 designated to the additional set
   var row = 4; // GR row: 4 hiragana, 5 katakana, 3 fullwidth ASCII
   var inG3 = false; // inside an ESC ~ group (row 3)
   var g3Depth = 0; // parenthesis depth inside the group
   var g3Prev = false; // previous token was a GR single of the group
+  var boundary = true; // at a segment boundary: (0x7a, xx) /
+  // (0x7d, xx) pairs here are attributes, not text
+  var runLen = 0; // characters emitted for the current SO run
   while (i < b.length) {
     final c = b[i];
     if (c == 0x1b) {
       // ESC sequences.
       final n1 = i + 1 < b.length ? b[i + 1] : 0;
+      boundary = true;
       if (n1 == 0x24) {
-        // ESC $ X — a designation; the title/description split
-        // is handled by splitPixelaEpgText.
+        // ESC $ X — a designation. ESC $ ) X designates G1
+        // (4 bytes): X == ';' selects the ARIB additional
+        // character set. Other ESC $ forms are 3 bytes; the
+        // description's ESC $ ; item separator is one of them
+        // and is simply skipped here (the split by length has
+        // already happened in the parser).
+        if (i + 2 < b.length && b[i + 2] == 0x29) {
+          g1Gaiji = i + 3 < b.length && b[i + 3] == 0x3b;
+          i += 4;
+        } else {
+          i += 3;
+        }
+        continue;
+      }
+      if (n1 == 0x28 || n1 == 0x29) {
+        // ESC ( X / ESC ) X — a designation, no text.
         i += 3;
         continue;
       }
@@ -152,41 +160,100 @@ String decodePixelaEpgText(List<int> b) {
       continue;
     }
     if (c == 0x0e) {
-      // SO — alphanumeric run starts; also resets the GR row.
+      // SO — a GL-side shift: an alphanumeric run, or
+      // additional-character pairs when G1 is so designated.
+      // The GR row persists across SO/SI.
       single = true;
-      row = 4;
-      inG3 = false;
+      gaijiRun = g1Gaiji;
+      boundary = true;
+      runLen = 0;
       i += 1;
       continue;
     }
     if (c == 0x0f) {
-      // SI — run ends; same row reset.
+      // SI — run ends; the GR row still persists.
       single = false;
-      row = 4;
-      inG3 = false;
+      gaijiRun = false;
+      boundary = true;
       i += 1;
       continue;
+    }
+    if (c == 0x8a && inG3) {
+      // NSZ — closes a size-wrapped row-3 group
+      // (ESC ~, MSZ, singles, NSZ).
+      inG3 = false;
+      row = 4;
+      i += 1;
+      continue;
+    }
+    if (boundary && !gaijiRun && (c == 0x7a || c == 0x7d)) {
+      // Attribute pairs at a segment boundary: a run of
+      // (0x7a|0x7d, xx) pairs terminated by SI / ESC / a GR
+      // byte / a space / the end of the text is not text. A
+      // run opened by SO that holds only such pairs is
+      // dropped whole.
+      var j = i;
+      while (j + 1 < b.length &&
+          (b[j] == 0x7a || b[j] == 0x7d) &&
+          b[j + 1] >= 0x21 &&
+          b[j + 1] <= 0x7e) {
+        j += 2;
+      }
+      if (j > i &&
+          (j >= b.length ||
+              b[j] == 0x0f ||
+              b[j] == 0x1b ||
+              b[j] >= 0xa1 ||
+              b[j] == 0x20)) {
+        if (j < b.length && b[j] == 0x0f) j += 1;
+        single = false;
+        i = j;
+        continue;
+      }
+      boundary = false;
     }
     if (c == 0x20) {
       out.write('　');
       g3Prev = false;
+      boundary = false;
       i += 1;
       continue;
     }
     if (c >= 0x21 && c <= 0x7e) {
       // GL range.
+      if (single && gaijiRun) {
+        // A pair from the ARIB additional character set.
+        if (i + 1 < b.length && b[i + 1] >= 0x21 && b[i + 1] <= 0x7e) {
+          out.write(_jisChar(c - 0x20, b[i + 1] - 0x20) ?? '?');
+          boundary = false;
+          i += 2;
+        } else {
+          i += 1;
+        }
+        continue;
+      }
       if (single) {
         // The encoder often omits SI: a non-letter byte >= 0x40
         // followed by a byte <= 0x3f that forms a valid kanji
-        // pair means the run is over.
-        final runEnds = c >= 0x40 &&
-            !(c >= 0x41 && c <= 0x5a) &&
-            !(c >= 0x61 && c <= 0x7a) &&
-            i + 1 < b.length &&
-            b[i + 1] <= 0x3f &&
-            _validPair(c, b[i + 1]);
+        // pair means the run is over. A byte in 0x21-0x24 that
+        // starts two valid pairs in a row (e.g. ▽最新 after
+        // "ZIP!") also ends the run.
+        final runEnds = (c >= 0x40 &&
+                !(c >= 0x41 && c <= 0x5a) &&
+                !(c >= 0x61 && c <= 0x7a) &&
+                i + 1 < b.length &&
+                b[i + 1] <= 0x3f &&
+                _validPair(c, b[i + 1])) ||
+            (c >= 0x21 &&
+                c <= 0x24 &&
+                runLen >= 1 &&
+                i + 3 < b.length &&
+                _validPair(c, b[i + 1]) &&
+                _validPair(b[i + 2], b[i + 3]));
         if (!runEnds) {
           out.writeCharCode(0xff01 + c - 0x21);
+          boundary = false;
+          runLen += 1;
           i += 1;
           continue;
         }
@@ -195,6 +262,14 @@ String decodePixelaEpgText(List<int> b) {
       if (i + 1 < b.length && b[i + 1] >= 0x21 && b[i + 1] <= 0x7e) {
         out.write(_jisChar(c - 0x20, b[i + 1] - 0x20) ?? '?');
         g3Prev = false;
+        boundary = false;
+        if (inG3 && g3Depth == 0 && c == 0x25) {
+          // A katakana-row pair outside parentheses: the
+          // writer is back to plain text, the group is over.
+          // Hiragana-row pairs (0x24) do not end the group.
+          inG3 = false;
+          row = 4;
+        }
         i += 2;
         continue;
       }
@@ -204,9 +279,11 @@ String decodePixelaEpgText(List<int> b) {
     }
     if (c >= 0xa1) {
       // GR single character.
+      boundary = false;
       final punct = _special[c];
       if (punct != null) {
         single = false; // punctuation ends an alphanumeric run
+        gaijiRun = false;
         out.write(punct);
         g3Prev = false;
       } else if (row == 3) {

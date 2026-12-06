@@ -12,6 +12,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../app/state.dart';
 import '../core/core.dart';
+import 'epg_genre.dart';
 import 'format.dart';
 import 'pixela_live_screen.dart';
 import 'widgets.dart';
@@ -334,7 +335,14 @@ class _GuideViewState extends State<_GuideView> {
         child: Container(
           padding: const EdgeInsets.all(4),
           decoration: BoxDecoration(
-            color: theme.colorScheme.surfaceContainerHighest,
+            // Tiles are tinted by the event's genre, like the
+            // nasne guide's; events without a genre keep the
+            // neutral colour.
+            color: epgGenreTileColor(
+              genreLevel1: event.genreLevel1,
+              surface: theme.colorScheme.surface,
+              fallback: theme.colorScheme.surfaceContainerHighest,
+            ),
             border: Border.all(
               color: onAir
                   ? theme.colorScheme.primary
@@ -404,6 +412,15 @@ class PixelaEpgEventDetailPage extends StatelessWidget {
             '${formatTimeJst(event.start)}〜${formatTimeJst(event.end)}',
             style: theme.textTheme.bodyMedium,
           ),
+          if (epgGenreLabel(event.genreLevel1) != null) ...[
+            const SizedBox(height: 4),
+            Text(
+              epgGenreLabel(event.genreLevel1)!,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ],
           const SizedBox(height: 12),
           Text(event.title ?? '', style: theme.textTheme.titleLarge),
           if (event.description != null &&
