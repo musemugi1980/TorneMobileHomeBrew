@@ -1,5 +1,6 @@
 /// The tabs under a selected PIXELA tuner (design section
-/// 8.4): home shows the tuner's own body, and the tabs the
+/// 8.4): home shows the tuner's own body, reservations show
+/// the tuner's schedule list (Phase 7), and the tabs the
 /// tuner does not offer show the unsupported view.
 library;
 
@@ -51,10 +52,11 @@ void main() {
     expect(find.text('機器の詳細'), findsOneWidget);
   });
 
-  testWidgets('schedules shows the unsupported view', (tester) async {
+  testWidgets('schedules shows the PIXELA reservations screen',
+      (tester) async {
     await _pump(tester, const SchedulesScreen());
-    expect(find.text('このデバイスでは利用できません'), findsOneWidget);
-    expect(find.text('TV視聴を開く'), findsOneWidget);
+    expect(find.text('予約'), findsWidgets);
+    expect(find.text('このデバイスでは利用できません'), findsNothing);
   });
 
   testWidgets('titles shows the unsupported view', (tester) async {
