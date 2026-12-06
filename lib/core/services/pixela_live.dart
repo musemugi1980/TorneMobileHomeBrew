@@ -18,6 +18,7 @@ import '../errors.dart';
 import '../models/device.dart';
 import '../models/didl.dart';
 import '../models/live_channel.dart';
+import '../models/pixela_recording.dart';
 import '../models/title.dart';
 import '../parsing/didl.dart';
 import '../transport/soap_transport.dart';
@@ -184,7 +185,37 @@ class PixelaPlaybackEngine implements PlaybackEngine {
 
   @override
   Future<PlaybackSession> startLivePlayback(
-      LiveChannel channel, TitleRes res) async {
+      LiveChannel channel, TitleRes res) {
+    return _start('pixela live',
+        (session, controlUrl) => _open(session, controlUrl, res));
+  }
+
+  /// Starts playback of one recording (design section 13):
+  /// the measured live start sequence minus tuning — the
+  /// recording's atDRM resource, the same transcode read
+  /// and target suffix, and the same pairing ladder.
+  Future<PlaybackSession> startRecordingPlayback(
+      PixelaRecording recording) {
+    final res = recording.res.atdrmRes;
+    if (res == null) {
+      throw NasneError.unsupported('pixela:playback',
+          detail: 'この録画には再生用リソースがありません');
+    }
+    return _start('pixela recording',
+        (session, controlUrl) => _openRecording(session, controlUrl, res));
+  }
+
+  /// The start sequence live viewing and recording
+  /// playback share: credentials, discovery, pairing,
+  /// then [open]; a 503 from the stream runs the ladder
+  /// once more, all the way to a full pairing, and
+  /// retries [open] once (design section 5).
+  Future<PlaybackSession> _start(
+    String label,
+    Future<PlaybackSession> Function(
+            PairingSession session, Uri controlUrl)
+        open,
+  ) async {
     final keys = await keyStore.load();
     if (keys == null) {
       throw NasneError.validation(
@@ -201,34 +232,58 @@ class PixelaPlaybackEngine implements PlaybackEngine {
       throw NasneError.parse('pixela:playback',
           cause: 'X_AirTunerControl service not in the description');
     }
-    diag(DiagCategory.playback, 'pixela live: start');
+    diag(DiagCategory.playback, '$label: start');
     var session = await pairingService.ensurePaired(
       controlUrl: controlUrl,
       keys: keys,
       store: sessionStore,
       udn: registration.udn,
     );
-    diag(DiagCategory.playback, 'pixela live: pairing ready');
+    diag(DiagCategory.playback, '$label: pairing ready');
     try {
-      return await _open(session, controlUrl, res);
+      return await open(session, controlUrl);
     } on AtdrmUpstreamException catch (e) {
       diag(DiagCategory.playback,
-          'pixela live: stream refused, HTTP ${e.statusCode}');
+          '$label: stream refused, HTTP ${e.statusCode}');
       if (e.statusCode != 503) {
         throw NasneError.http(e.statusCode, 'atdrm:stream');
       }
-      // 503: the device no longer accepts this session. Run the
-      // ladder once more, all the way to a full pairing, then
-      // retry the stream once (design section 5).
+      // 503: the device no longer accepts this session.
       session = await pairingService.fullPairing(
           controlUrl: controlUrl, keys: keys);
       await sessionStore.save(registration.udn, session, keys);
       try {
-        return await _open(session, controlUrl, res);
+        return await open(session, controlUrl);
       } on AtdrmUpstreamException catch (e2) {
         throw NasneError.http(e2.statusCode, 'atdrm:stream');
       }
     }
+  }
+
+  /// The recording open (design section 13): transcode
+  /// read and the stream connect, with no tuning — the
+  /// target is the recording's res path plus the same
+  /// suffix the live target carries.
+  Future<PlaybackSession> _openRecording(
+      PairingSession session, Uri controlUrl, TitleRes res) async {
+    final setting = await _tuner.getTranscodeSetting(controlUrl);
+    diag(DiagCategory.playback,
+        'pixela recording: transcode ${setting.resolution} / '
+        '${setting.videoBitrate}');
+    final resUri = Uri.parse(res.url);
+    final target = '${resUri.path.substring(1)}'
+        '&resolution=${setting.resolution}'
+        '&videoBitrate=${setting.videoBitrate}'
+        '&dualMono=LL&deliverymode=inside';
+    final playback = await _connect(
+      host: resUri.host,
+      port: resUri.port,
+      requestTarget: target,
+      session: session,
+    );
+    diag(DiagCategory.playback,
+        'pixela recording: stream open at ${playback.mediaUri}');
+    return playback;
   }
 
   Future<PlaybackSession> _open(

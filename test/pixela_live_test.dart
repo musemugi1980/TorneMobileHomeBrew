@@ -404,6 +404,57 @@ void main() {
       expect(device.registCount, before + 2);
     });
 
+    test('recording start builds the measured target, no tuning',
+        () async {
+      const recording = PixelaRecording(
+        id: '200000000001',
+        title: 'ニュース７',
+        res: [
+          TitleRes(
+            url: 'http://192.0.2.62:50125/dtcp/2625',
+            protocolInfo: 'http-get:*:application/vnd.dtcp:*',
+          ),
+          TitleRes(
+            url: 'http://192.0.2.62:50125/rec.0001.at1',
+            protocolInfo: 'http-get:*:video/X-atd1:*',
+          ),
+        ],
+      );
+      final session = await engine().startRecordingPlayback(recording);
+      expect(session.mediaUri.host, '127.0.0.1');
+      // Recordings are already tuned by definition: the
+      // engine must not touch the tuner.
+      expect(device.tunedWave, isNull);
+      expect(connectCalls, hasLength(1));
+      expect(connectCalls.single['host'], '192.0.2.62');
+      expect(connectCalls.single['port'], 50125);
+      expect(
+        connectCalls.single['target'],
+        'rec.0001.at1&resolution=1280x720'
+        '&videoBitrate=6000,6000,5500,5000&dualMono=LL'
+        '&deliverymode=inside',
+      );
+    });
+
+    test('a recording without an atDRM res is unsupported', () async {
+      const recording = PixelaRecording(
+        id: '1',
+        title: 'x',
+        res: [
+          TitleRes(
+            url: 'http://192.0.2.62:50125/dtcp/1',
+            protocolInfo: 'http-get:*:application/vnd.dtcp:*',
+          ),
+        ],
+      );
+      await expectLater(
+        () async => engine().startRecordingPlayback(recording),
+        throwsA(isA<NasneError>().having((e) => e.category, 'category',
+            NasneErrorCategory.unsupported)),
+      );
+      expect(connectCalls, isEmpty);
+    });
+
     test('without credentials the start is a validation error', () async {
       final ch = await channel();
       final bare = PixelaPlaybackEngine(
