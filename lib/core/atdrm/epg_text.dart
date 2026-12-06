@@ -24,11 +24,14 @@
 ///    followed by a byte <= 0x3f forming a valid pair, or a
 ///    byte in 0x21-0x24 starting two valid pairs in a row
 ///    (▽最新 after "ZIP!").
-///  * Inside an alphanumeric GR span, a katakana-row pair
-///    (first byte 0x25) means plain text resumed without a
-///    closing shift: the pair still decodes, and GR falls
-///    back to the hiragana set. Hiragana-row pairs (0x24)
-///    do not end the span (Ｊ３ follows them in row 3).
+///  * Two-byte (GL) characters never change the GR
+///    invocation: alphanumeric GR singles stay live across
+///    kanji pairs of any row (ＺＥＲＯ…ノーベル賞２０２６,
+///    ＡＬＳＯＫ after katakana pairs, ＦＣ東京). A former
+///    rule that reset GR on katakana-row (0x25) pairs was
+///    removed when the Eテレ capture showed it garbling
+///    exactly those spans; no record in the seven captured
+///    station files needs it.
 ///  * A lone 0xAD right after a pair, while the alphanumeric
 ///    set is invoked, is the hiragana い, not the row-3
 ///    dash: the span was just a label such as "１分ＰＲ".
@@ -371,11 +374,11 @@ String decodePixelaEpgText(List<int> b) {
       prevPair = second >= 0x21;
       if (second < 0x21 || kind == 'blank2') continue;
       out.write(_twoByte((first << 8) | second, kind));
-      if (g[gr] == 'alnum' && first == 0x25) {
-        // Dropped-shift compensation: a katakana-row pair
-        // ends an alphanumeric GR span.
-        gr = 2;
-      }
+      // A two-byte (GL) character never touches the GR
+      // invocation: writers keep alphanumeric GR singles
+      // live across kanji pairs (e.g. ＺＥＲＯ…ノーベル賞
+      // ２０２６). An earlier port reset GR on katakana-row
+      // pairs, which garbled exactly those spans.
       continue;
     }
     if (kind == 'blank') {

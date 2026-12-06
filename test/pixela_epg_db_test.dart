@@ -6,10 +6,12 @@ import 'package:tmhb/core/core.dart';
 
 /// The EPG database parser against real captures from the
 /// user's SB-TV06-WRIP (2026-12-06, terrestrial NHK TS
-/// 0x7fe0, the commercial 日テレ TS 0x7fe2, and the TBS /
-/// テレビ朝日 / テレビ東京 / フジテレビ TSs 0x7fe3-0x7fe6,
-/// whose writers use further extended-header shapes and
-/// JIS X 0213 plane-1 designations mid-text). The golden
+/// 0x7fe0, Eテレ TS 0x7fe1, the commercial 日テレ TS
+/// 0x7fe2, and the TBS / テレビ朝日 / テレビ東京 /
+/// フジテレビ TSs 0x7fe3-0x7fe6, whose writers use
+/// further extended-header shapes, JIS X 0213 plane-1
+/// designations mid-text, and alphanumeric GR singles
+/// kept live across kanji pairs). The golden
 /// files are the reference decoder's output for the same
 /// payloads (the Python decoder written against the device,
 /// itself verified byte-exact against the device's DIDL for
@@ -31,6 +33,9 @@ import 'package:tmhb/core/core.dart';
 ///  * JIS X 0208 1-34 is U+2016 in the reference's EUC-JP
 ///    codec and U+2225 in the app's shared character
 ///    tables; normalised the same way.
+///  * JIS X 0208 1-29 (the minus sign) is U+2212 in the
+///    reference's EUC-JP codec and U+FF0D in the app's
+///    shared character tables; normalised the same way.
 ///  * A '?' in the golden may match a '?' in the Dart
 ///    output (both decoders failed on the same cell) or
 ///    one or two real runes (a decoded cell the reference
@@ -128,6 +133,31 @@ void main() {
     });
   });
 
+  group('PixelaEpgDatabase on the Eテレ capture', () {
+    // A fourth real capture (2026-12-06, the Eテレ TS,
+    // network 0x7fe1): its writers keep alphanumeric GR
+    // singles live across kanji pairs, which a former
+    // katakana-row reset rule garbled.
+    final body =
+        File('test/fixtures/pixela_epg_tb_7fe1.bin').readAsBytesSync();
+
+    test('record count and fields match the reference', () {
+      _expectCorpusMatches('test/fixtures/pixela_epg_tb_7fe1.bin',
+          'test/fixtures/pixela_epg_golden_7fe1.json', 0x7fe1);
+    });
+
+    test('the reported garbled event decodes as the official app shows it',
+        () {
+      final db = PixelaEpgDatabase.parse(body, transportStreamId: 0x7fe1);
+      // サイエンスＺＥＲＯ (2026-12-06 23:30): the year and
+      // the SP after the kanji pairs are alphanumeric GR
+      // singles, not hiragana.
+      final zero = db.records
+          .singleWhere((r) => r.serviceId == 0x0408 && r.eventId == 0x67cc);
+      expect(zero.title, 'サイエンスＺＥＲＯ　ノーベル賞２０２６　そ合憲三さんＳＰ🈖🈑');
+    });
+  });
+
   group('PixelaEpgDatabase on the remaining station captures', () {
     test('テレビ朝日 TS 0x7fe4 matches the reference', () {
       _expectCorpusMatches('test/fixtures/pixela_epg_tb_7fe4.bin',
@@ -201,6 +231,7 @@ void _expectCorpusMatches(String binPath, String goldenPath, int tsid) {
   String norm(String s) => s
       .replaceAll('〜', '～')
       .replaceAll('∥', '‖')
+      .replaceAll('−', '－')
       .runes
       .map((r) => _markLabels[r] ?? String.fromCharCode(r))
       .join();
@@ -223,10 +254,14 @@ void _expectCorpusMatches(String binPath, String goldenPath, int tsid) {
         'ev': g['ev'],
         'start': g['start'],
         'dur': g['dur'],
-        'title':
-            (g['title'] as String).replaceAll('〜', '～').replaceAll('∥', '‖'),
-        'desc':
-            (g['desc'] as String).replaceAll('〜', '～').replaceAll('∥', '‖'),
+        'title': (g['title'] as String)
+            .replaceAll('〜', '～')
+            .replaceAll('∥', '‖')
+            .replaceAll('−', '－'),
+        'desc': (g['desc'] as String)
+            .replaceAll('〜', '～')
+            .replaceAll('∥', '‖')
+            .replaceAll('−', '－'),
         'genre': ((g['genre'] as List?) ?? const []).join(','),
       },
   ];
