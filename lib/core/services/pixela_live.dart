@@ -16,6 +16,7 @@ import '../atdrm/tuner_control.dart';
 import '../diagnostics.dart';
 import '../errors.dart';
 import '../models/device.dart';
+import '../models/didl.dart';
 import '../models/live_channel.dart';
 import '../models/title.dart';
 import '../parsing/didl.dart';
@@ -103,11 +104,34 @@ class PixelaLiveCatalog implements LiveCatalogService {
         title: bandTitle,
         channels: [
           for (final item in doc.items)
-            if (item.res.isNotEmpty) liveChannelFromDidl(item),
+            if (item.res.isNotEmpty) liveChannelFromDidl(_preferAtdrmRes(item)),
         ],
       ),
     ];
   }
+}
+
+/// Moves the atDRM resource to the head of the item's
+/// resource list (design section 12): some models list a
+/// DTCP resource alongside it, and the shared resource
+/// selection (first non-mobile) must land on the atDRM
+/// one, which is the only one this tuner family plays.
+DidlItem _preferAtdrmRes(DidlItem item) {
+  final at = item.res.atdrmRes;
+  if (at == null || identical(item.res.first, at)) return item;
+  return DidlItem(
+    id: item.id,
+    parentId: item.parentId,
+    title: item.title,
+    date: item.date,
+    description: item.description,
+    longDescription: item.longDescription,
+    channelName: item.channelName,
+    channelNr: item.channelNr,
+    copyCountRemaining: item.copyCountRemaining,
+    res: [at, for (final r in item.res) if (!identical(r, at)) r],
+    properties: item.properties,
+  );
 }
 
 /// The PIXELA live playback engine (design section 5).

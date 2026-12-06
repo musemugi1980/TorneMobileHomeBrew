@@ -255,6 +255,60 @@ void main() {
         'http://192.0.2.57:50125/live.TB.557.7fe0.0400.at1');
   });
 
+  test('catalog reads the PIX-BR310W broken DIDL and prefers the '
+      'atDRM res', () async {
+    // The 310W firmware's DIDL is not well-formed (raw
+    // quotes inside protocolInfo) and lists a DTCP res
+    // before the atDRM one (design section 12).
+    const didl310w = '<DIDL-Lite '
+        'xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" '
+        'xmlns:dc="http://purl.org/dc/elements/1.1/" '
+        'xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" '
+        'xmlns:at="urn:schemas-pixela.jp:elements-1-0/">'
+        '<item id="100400" parentID="10" restricted="1">'
+        '<dc:title>ＮＨＫ総合１・東京</dc:title>'
+        '<upnp:class>object.item.videoItem</upnp:class>'
+        '<at:networkID>0x7fe0</at:networkID>'
+        '<at:transportStreamID>0x7fe0</at:transportStreamID>'
+        '<at:serviceID>0x0400</at:serviceID>'
+        '<res protocolInfo="http-get:*:application/vnd.dtcp:*">'
+        'http://192.0.2.62:50125/dtcp/100400</res>'
+        '<res protocolInfo="http-get:*:video/X-atd1:*:'
+        'CONTENTFORMAT="video/X-atf1"">'
+        'http://192.0.2.62:50125/live.TB.557.7fe0.0400.at1</res>'
+        '</item>'
+        '</DIDL-Lite>';
+    final catalog = PixelaLiveCatalog(
+      registration: _registration,
+      discovery: _Discovery(),
+      soap: SoapTransport(
+        client: MockClient((req) async {
+          final didl =
+              req.body.contains('BrowseMetadata') ? _didlMetadata : didl310w;
+          const cds = 'urn:schemas-upnp-org:service:ContentDirectory:1';
+          return http.Response.bytes(
+            utf8.encode('<?xml version="1.0"?>'
+                '<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">'
+                '<s:Body><u:BrowseResponse xmlns:u="$cds">'
+                '<Result>${_esc(didl)}</Result>'
+                '<NumberReturned>1</NumberReturned>'
+                '<TotalMatches>1</TotalMatches>'
+                '</u:BrowseResponse></s:Body></s:Envelope>'),
+            200,
+            headers: {'content-type': 'text/xml; charset="utf-8"'},
+          );
+        }),
+      ),
+    );
+    final bands = await catalog.listLiveChannels();
+    final channel = bands.single.channels.single;
+    expect(channel.programTitle, 'ＮＨＫ総合１・東京');
+    expect(channel.networkId, 0x7fe0);
+    expect(channel.serviceId, 0x0400);
+    expect(channel.originalRes?.url,
+        'http://192.0.2.62:50125/live.TB.557.7fe0.0400.at1');
+  });
+
   group('engine', () {
     late _Device device;
     late PixelaPairingService pairing;
