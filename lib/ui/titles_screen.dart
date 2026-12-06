@@ -71,6 +71,7 @@ import '../core/core.dart';
 import 'epg_title_badges.dart';
 import 'error_messages.dart';
 import 'format.dart';
+import 'pixela_titles_screen.dart';
 import 'playback_launcher.dart';
 import 'player_chase_policy.dart';
 import 'player_next_episode_policy.dart';
@@ -443,17 +444,11 @@ class _TitlesScreenState extends ConsumerState<TitlesScreen> {
 
   @override
   Widget build(BuildContext context) {
-    // A selected PIXELA tuner has no recordings (design
-    // section 8.4).
+    // A selected PIXELA tuner shows its own recordings
+    // list (design section 11).
     final device = ref.watch(selectedDeviceProvider);
     if (device is SelectedPixelaDevice) {
-      return Scaffold(
-        appBar: AppBar(title: const Text('録画済み')),
-        body: UnsupportedDeviceView(
-          onWatchLive: () =>
-              ref.read(tabIndexProvider.notifier).select(AppTabs.live),
-        ),
-      );
+      return PixelaTitlesScreen(registration: device.registration);
     }
     final reg = switch (device) {
       SelectedNasneDevice(:final registration) => registration,

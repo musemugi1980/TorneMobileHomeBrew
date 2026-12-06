@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tmhb/app/providers.dart';
 import 'package:tmhb/app/state.dart';
 import 'package:tmhb/core/core.dart';
+import 'package:tmhb/ui/epg_reserved.dart';
 import 'package:tmhb/ui/format.dart';
 import 'package:tmhb/ui/pixela_epg_screen.dart';
 
@@ -101,6 +102,63 @@ void main() {
     expect(find.text('テスト局'), findsWidgets);
     expect(find.text('午前の番組'), findsOneWidget);
     expect(find.text('次の番組'), findsOneWidget);
+  });
+
+  testWidgets('a reserved event tile carries the reserved frame',
+      (tester) async {
+    final start = _todayStart().add(const Duration(hours: 10));
+    final reserved = PixelaRecordSchedule(
+      id: '0x00000009',
+      title: '午前の番組',
+      label: '',
+      scheduleClass: 'epg',
+      desiredPriority: 'default',
+      desiredRecordQuality: 'AVC-HI-RES',
+      eventId: 101,
+      networkId: 0x7fe0,
+      transportStreamId: 0x7fe0,
+      serviceId: 0x0400,
+      objectType: 'tb',
+      start: start,
+      durationSeconds: 1800,
+      totalDesiredRecordCount: 1,
+      timeMigration: 1,
+      scheduleState: 'idle',
+      currentRecordCount: 0,
+      failRecordCount: 0,
+      failRecordState: '0x00000000',
+      repeatDayOfTheWeek: 1,
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          pixelaEpgGuideProvider(_pixela)
+              .overrideWith((ref) async => _guide()),
+          pixelaLiveChannelsProvider(_pixela)
+              .overrideWith((ref) async => _bands),
+          pixelaSchedulesProvider(_pixela)
+              .overrideWith((ref) async => [reserved]),
+        ],
+        child:
+            const MaterialApp(home: PixelaEpgScreen(registration: _pixela)),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    Decoration? tileForeground(String title) {
+      final container = tester.widget<Container>(
+        find
+            .ancestor(of: find.text(title), matching: find.byType(Container))
+            .first,
+      );
+      return container.foregroundDecoration;
+    }
+
+    final reservedDecoration =
+        tileForeground('午前の番組') as BoxDecoration?;
+    expect(reservedDecoration?.border?.top.color, epgReservedFrameColor);
+    expect(tileForeground('次の番組'), isNull);
   });
 
   testWidgets('tapping an event opens its detail', (tester) async {

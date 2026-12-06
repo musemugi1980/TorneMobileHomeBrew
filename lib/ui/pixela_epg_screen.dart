@@ -14,6 +14,8 @@ import '../app/providers.dart';
 import '../app/state.dart';
 import '../core/core.dart';
 import 'epg_genre.dart';
+import 'epg_reserved.dart';
+import 'epg_reserved_style.dart';
 import 'error_messages.dart';
 import 'format.dart';
 import 'pixela_live_screen.dart';
@@ -32,6 +34,13 @@ class PixelaEpgScreen extends ConsumerWidget {
       for (final band in bands.value ?? const <LiveBand>[])
         ...band.channels,
     ];
+    // The reserved marking (design section 11): when the
+    // reservation list cannot be read the guide still
+    // shows, just without marks.
+    final schedules =
+        ref.watch(pixelaSchedulesProvider(registration)).value ??
+            const <PixelaRecordSchedule>[];
+    final reservedStyle = ref.watch(epgReservedStyleProvider);
     return Scaffold(
       appBar: AppBar(
         title: const Text('番組表'),
@@ -50,6 +59,8 @@ class PixelaEpgScreen extends ConsumerWidget {
           registration: registration,
           guide: g,
           liveChannels: liveChannels,
+          schedules: schedules,
+          reservedStyle: reservedStyle,
         ),
         onRetry: () => ref.invalidate(pixelaEpgGuideProvider(registration)),
       ),
@@ -72,11 +83,15 @@ class _GuideView extends StatefulWidget {
     required this.registration,
     required this.guide,
     required this.liveChannels,
+    required this.schedules,
+    required this.reservedStyle,
   });
 
   final RegisteredPixela registration;
   final EpgGuide guide;
   final List<LiveChannel> liveChannels;
+  final List<PixelaRecordSchedule> schedules;
+  final EpgReservedStyle reservedStyle;
 
   @override
   State<_GuideView> createState() => _GuideViewState();
@@ -317,6 +332,34 @@ class _GuideViewState extends State<_GuideView> {
     );
   }
 
+  /// Whether a reservation covers [event] on [service]
+  /// (design section 11): event reservations match on
+  /// the full id set plus the event id; a reservation
+  /// without an event id matches on the service and the
+  /// start instant.
+  bool _isReserved(EpgServiceGuide service, EpgEvent event) {
+    final ch = service.channel;
+    for (final s in widget.schedules) {
+      if (s.matchesEvent(
+        networkId: ch.networkId,
+        transportStreamId: ch.transportStreamId,
+        serviceId: ch.serviceId,
+        eventId: event.eventId,
+        start: event.start,
+      )) {
+        return true;
+      }
+      if (s.eventId == null &&
+          s.networkId == ch.networkId &&
+          s.transportStreamId == ch.transportStreamId &&
+          s.serviceId == ch.serviceId &&
+          s.start.isAtSameMomentAs(event.start)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   Widget _tile(EpgServiceGuide service, EpgEvent event,
       DateTime dayStart, DateTime now) {
     final theme = Theme.of(context);
@@ -327,6 +370,14 @@ class _GuideViewState extends State<_GuideView> {
         : event.end.difference(dayStart).inMinutes;
     final height = (endMin - startMin) * _pxPerMinute;
     final onAir = !now.isBefore(event.start) && now.isBefore(event.end);
+    // The reserved marking shares the nasne guide's
+    // decoration and the viewer's style choice (design
+    // section 11): a foreground frame (or dot) over the
+    // genre tint, or a full red fill whose text turns
+    // white to stay readable.
+    final reserved = _isReserved(service, event);
+    final style = widget.reservedStyle;
+    final filled = epgReservedFillsTile(style, reserved);
     return Positioned(
       top: startMin * _pxPerMinute + 1,
       height: height - 2 < 10 ? 10 : height - 2,
@@ -340,11 +391,13 @@ class _GuideViewState extends State<_GuideView> {
             // Tiles are tinted by the event's genre, like the
             // nasne guide's; events without a genre keep the
             // neutral colour.
-            color: epgGenreTileColor(
-              genreLevel1: event.genreLevel1,
-              surface: theme.colorScheme.surface,
-              fallback: theme.colorScheme.surfaceContainerHighest,
-            ),
+            color: filled
+                ? epgReservedFrameColor
+                : epgGenreTileColor(
+                    genreLevel1: event.genreLevel1,
+                    surface: theme.colorScheme.surface,
+                    fallback: theme.colorScheme.surfaceContainerHighest,
+                  ),
             border: Border.all(
               color: onAir
                   ? theme.colorScheme.primary
@@ -353,26 +406,41 @@ class _GuideViewState extends State<_GuideView> {
             ),
             borderRadius: BorderRadius.circular(4),
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          foregroundDecoration:
+              epgReservedForegroundDecoration(style, reserved),
+          child: Stack(
             children: [
-              Text(
-                formatTimeJst(event.start),
-                style: theme.textTheme.labelSmall?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
-              ),
-              Expanded(
-                child: Text(
-                  event.title ?? '',
-                  maxLines: ((height - 22) / 14).floor().clamp(1, 8),
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    fontWeight:
-                        onAir ? FontWeight.w600 : FontWeight.normal,
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    formatTimeJst(event.start),
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: filled
+                          ? Colors.white
+                          : theme.colorScheme.onSurfaceVariant,
+                    ),
                   ),
-                ),
+                  Expanded(
+                    child: Text(
+                      event.title ?? '',
+                      maxLines: ((height - 22) / 14).floor().clamp(1, 8),
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: filled ? Colors.white : null,
+                        fontWeight:
+                            onAir ? FontWeight.w600 : FontWeight.normal,
+                      ),
+                    ),
+                  ),
+                ],
               ),
+              if (epgReservedShowsDot(style, reserved))
+                const Positioned(
+                  top: 0,
+                  right: 0,
+                  child: EpgReservedDot(),
+                ),
             ],
           ),
         ),

@@ -601,3 +601,56 @@ PIXELA 選択時は実データで置き換える。地デジのみ、閲覧専�
 - 対象外: 有効 / 無効、競合チェック、録画一覧・
   録画再生 (後続フェーズ)、BS/CS (EPG と同じく
   地デジのみ)。
+
+## 11. 番組表の予約済み表示と録画済み (Phase 8)
+
+### 11.1 実測の前提
+
+- 録画一覧は ContentDirectory の Browse で得られる
+  (ペアリングなし、2026-12-06 に tunerctl で実測)。
+  ルート (ObjectID `0`) の子コンテナのうち、タイトルに
+  「録画」を含むものが録画コンテナ (実測の ID は `20`、
+  タイトル「録画番組」)。見つからなければ `20` を使う。
+- 録画アイテムが持つのは DIDL の範囲: dc:title、
+  dc:date、upnp:genre、チャンネル名の要素、
+  dc:description、res (duration / size 属性つき)。
+  tunerctl の recordings 表示で確認したのはこの範囲
+  まで。
+- 録画の再生と削除は未実測 (再生はペアリングと
+  AT ヘッダつき GET が要るはずだが録画向けの形は
+  未確認、削除の手段も未確認)。このフェーズは
+  一覧と詳細の表示のみで、再生・削除の操作は
+  置かない。
+
+### 11.2 設計
+
+- 番組表グリッドの予約済み表示: グリッドも
+  `pixelaSchedulesProvider` を購読し、予約済みの
+  番組タイルに nasne 番組表と同じ印を重ねる
+  (lib/ui/epg_reserved.dart の装飾と、視聴者の
+  スタイル設定 `epgReservedStyleProvider` を共用)。
+  照合は `PixelaRecordSchedule.matchesEvent`
+  (networkId / transportStreamId / serviceId /
+  eventId / 開始時刻) を基本とし、イベント ID を
+  持たない予約は (service、開始時刻) で照合する。
+  予約一覧の取得に失敗しても番組表は表示する
+  (印が付かないだけ)。
+- モデルは `PixelaRecording`
+  (lib/core/models/pixela_recording.dart)。
+  DIDL アイテムからの変換は `parseDidl` の
+  `DidlItem` を使う。res の `size` 属性は
+  `TitleRes.size` を追加して読む (nasne 側の
+  DIDL でも同じ属性がある)。
+- サービスは `PixelaRecordingService`
+  (lib/core/services/pixela_recordings.dart)。
+  ライブカタログと同じくディスカバリで
+  ContentDirectory の control URL を引き、録画
+  コンテナを特定して TotalMatches までページング
+  する。並びは録画日時 (dc:date) の新しい順。
+- 録画済みタブ: PIXELA 選択時は
+  `PixelaTitlesScreen` (一覧、更新ボタン、タップで
+  詳細)。詳細はタイトル、チャンネル、録画日時、
+  長さ、サイズ、ジャンル、説明の表示のみ。
+- 対象外: 録画再生、録画の削除、BS/CS の録画
+  (コンテナが地デジと同じ場所にあるか未確認の
+  ため、録画コンテナの子はそのまま全部出す)。

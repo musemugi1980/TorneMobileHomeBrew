@@ -180,6 +180,17 @@ final pixelaScheduleServiceProvider =
   ),
 );
 
+/// The PIXELA recordings service (design section 11):
+/// ContentDirectory Browse, no pairing.
+final pixelaRecordingServiceProvider =
+    Provider.family<PixelaRecordingService, RegisteredPixela>(
+  (ref, registration) => PixelaRecordingService(
+    registration: registration,
+    discovery: ref.watch(pixelaDiscoveryServiceProvider),
+    soap: SoapTransport(client: ref.watch(httpClientProvider)),
+  ),
+);
+
 /// The PIXELA live playback engine for one registered tuner.
 final pixelaPlaybackEngineProvider =
     Provider.family<PixelaPlaybackEngine, RegisteredPixela>(

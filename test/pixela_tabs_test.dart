@@ -1,7 +1,7 @@
 /// The tabs under a selected PIXELA tuner (design section
 /// 8.4): home shows the tuner's own body, reservations show
-/// the tuner's schedule list (Phase 7), and the tabs the
-/// tuner does not offer show the unsupported view.
+/// the tuner's schedule list (Phase 7), and recordings show
+/// the tuner's recordings list (Phase 8).
 library;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -59,9 +59,9 @@ void main() {
     expect(find.text('このデバイスでは利用できません'), findsNothing);
   });
 
-  testWidgets('titles shows the unsupported view', (tester) async {
+  testWidgets('titles shows the PIXELA recordings screen', (tester) async {
     await _pump(tester, const TitlesScreen());
-    expect(find.text('このデバイスでは利用できません'), findsOneWidget);
-    expect(find.text('TV視聴を開く'), findsOneWidget);
+    expect(find.text('録画済み'), findsWidgets);
+    expect(find.text('このデバイスでは利用できません'), findsNothing);
   });
 }
