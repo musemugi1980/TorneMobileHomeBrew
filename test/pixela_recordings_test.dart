@@ -195,5 +195,32 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('録画の詳細'), findsOneWidget);
     expect(find.text('詳細の説明文'), findsOneWidget);
+    // No atDRM resource on this recording: no play button.
+    expect(find.text('再生'), findsNothing);
+  });
+
+  testWidgets('the detail offers playback with an atDRM resource',
+      (tester) async {
+    await tester.pumpWidget(
+      const ProviderScope(
+        child: MaterialApp(
+          home: PixelaRecordingDetailPage(
+            registration: _registration,
+            recording: PixelaRecording(
+              id: '200000000001',
+              title: 'ニュース７',
+              res: [
+                TitleRes(
+                  url: 'http://192.0.2.62:50125/rec.0001.at1',
+                  protocolInfo: 'http-get:*:video/X-atd1:*',
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('再生'), findsOneWidget);
   });
 }

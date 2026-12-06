@@ -5,8 +5,8 @@
 /// two devices' listings share nothing but the DIDL
 /// envelope, so the model is separate.
 ///
-/// Playback and deletion are unmeasured on this device
-/// family, so the model carries display data only.
+/// Playback runs off the item's resources (section 13);
+/// deletion is unmeasured and unimplemented.
 library;
 
 import 'didl.dart';
@@ -48,8 +48,8 @@ class PixelaRecording {
 
   final String? description;
 
-  /// The item's resources, kept for a future playback
-  /// phase; nothing reads them yet.
+  /// The item's resources; playback reads the atDRM one
+  /// (section 13).
   final List<TitleRes> res;
 }
 

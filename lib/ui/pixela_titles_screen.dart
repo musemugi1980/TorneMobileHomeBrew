@@ -1,16 +1,18 @@
 /// The PIXELA recordings list (design section 11): the
 /// 録画済み tab's body when a PIXELA tuner is selected.
-/// Display only — playback and deletion are unmeasured
-/// on this device family, so the detail page offers no
-/// actions.
+/// The detail page plays a recording back (section 13);
+/// deletion is unmeasured and unimplemented.
 library;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../app/providers.dart';
 import '../app/state.dart';
 import '../core/core.dart';
 import 'format.dart';
+import 'playback_launcher.dart';
+import 'player_screen.dart';
 import 'widgets.dart';
 
 class PixelaTitlesScreen extends ConsumerWidget {
@@ -59,7 +61,8 @@ class PixelaTitlesScreen extends ConsumerWidget {
               ),
               onTap: () => Navigator.of(context).push(
                 MaterialPageRoute(
-                  builder: (_) => PixelaRecordingDetailPage(recording: r),
+                  builder: (_) => PixelaRecordingDetailPage(
+                      registration: registration, recording: r),
                 ),
               ),
             );
@@ -70,16 +73,31 @@ class PixelaTitlesScreen extends ConsumerWidget {
   }
 }
 
-/// One PIXELA recording: its reported fields, display
-/// only.
-class PixelaRecordingDetailPage extends StatelessWidget {
-  const PixelaRecordingDetailPage({super.key, required this.recording});
+/// One PIXELA recording: its reported fields, plus
+/// playback (design section 13) when the item carries
+/// an atDRM resource.
+class PixelaRecordingDetailPage extends ConsumerStatefulWidget {
+  const PixelaRecordingDetailPage({
+    super.key,
+    required this.registration,
+    required this.recording,
+  });
 
+  final RegisteredPixela registration;
   final PixelaRecording recording;
 
   @override
+  ConsumerState<PixelaRecordingDetailPage> createState() =>
+      _PixelaRecordingDetailPageState();
+}
+
+class _PixelaRecordingDetailPageState
+    extends ConsumerState<PixelaRecordingDetailPage> {
+  bool _starting = false;
+
+  @override
   Widget build(BuildContext context) {
-    final r = recording;
+    final r = widget.recording;
     return Scaffold(
       appBar: AppBar(title: const Text('録画の詳細')),
       body: ListView(
@@ -109,9 +127,42 @@ class PixelaRecordingDetailPage extends StatelessWidget {
             const SizedBox(height: 12),
             Text(r.description!),
           ],
+          if (r.res.atdrmRes != null) ...[
+            const SizedBox(height: 24),
+            FilledButton.icon(
+              onPressed: _starting ? null : _play,
+              icon: const Icon(Icons.play_arrow),
+              label: const Text('再生'),
+            ),
+            const SizedBox(height: 8),
+            const Text('再生には PIXELA 資格情報が必要です (設定画面からインポートできます)。'),
+          ],
         ],
       ),
     );
+  }
+
+  Future<void> _play() async {
+    if (_starting) return;
+    final r = widget.recording;
+    final engine = ref.read(pixelaPlaybackEngineProvider(widget.registration));
+    setState(() => _starting = true);
+    try {
+      await startPlaybackAndShowPlayer(
+        context: context,
+        ref: ref,
+        start: () => engine.startRecordingPlayback(r),
+        buildPlayer: (session) => PlayerScreen(
+          title: r.title,
+          session: session,
+          live: false,
+        ),
+        unsupportedSubject: '録画再生',
+        startFailureMessage: '再生を開始できませんでした',
+      );
+    } finally {
+      if (mounted) setState(() => _starting = false);
+    }
   }
 }
 
