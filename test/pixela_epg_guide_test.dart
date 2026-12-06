@@ -52,7 +52,10 @@ void main() {
     expect(ev.duration, const Duration(minutes: 25));
     expect(ev.title, contains('明日をまもるナビ'));
     expect(ev.description, contains('津波警報'));
-    expect(ev.genreLevel1, isNull);
+    // The record trailer's primary genre is 0x22 (the DIDL
+    // genreCode's last slot): level 1 = 2 (情報), level 2 = 2.
+    expect(ev.genreLevel1, 2);
+    expect(ev.genreLevel2, 2);
   });
 
   test('a failing TS fails the fetch when it is the only one',
