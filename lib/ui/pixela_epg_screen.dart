@@ -1,18 +1,20 @@
 /// The PIXELA programme guide (docs/pixela-support-design.md
 /// section 9): the 番組表 tab when a PIXELA tuner is the
 /// selected device. The tuner's own EPG database, shown as a
-/// day grid mirroring the nasne guide's look and operation;
-/// view-only (no reservations — the tuner's reservation
-/// surface is unmeasured). An on-air event's detail offers
-/// viewing through the live channel detail.
+/// day grid mirroring the nasne guide's look and operation.
+/// An on-air event's detail offers viewing through the live
+/// channel detail; an event that has not ended offers
+/// reserving (section 10).
 library;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../app/providers.dart';
 import '../app/state.dart';
 import '../core/core.dart';
 import 'epg_genre.dart';
+import 'error_messages.dart';
 import 'format.dart';
 import 'pixela_live_screen.dart';
 import 'widgets.dart';
@@ -380,8 +382,9 @@ class _GuideViewState extends State<_GuideView> {
 }
 
 /// One event of the PIXELA guide: times, title and description,
-/// with viewing when the event is on air.
-class PixelaEpgEventDetailPage extends StatelessWidget {
+/// with viewing when the event is on air and reserving while
+/// the event has not ended (design section 10).
+class PixelaEpgEventDetailPage extends ConsumerWidget {
   const PixelaEpgEventDetailPage({
     super.key,
     required this.registration,
@@ -396,10 +399,29 @@ class PixelaEpgEventDetailPage extends StatelessWidget {
   final LiveChannel? liveChannel;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
     final now = DateTime.now();
     final onAir = !now.isBefore(event.start) && now.isBefore(event.end);
+    final ended = !now.isBefore(event.end);
+    final schedules = ended
+        ? null
+        : ref.watch(pixelaSchedulesProvider(registration)).value;
+    PixelaRecordSchedule? reservation;
+    if (schedules != null) {
+      for (final s in schedules) {
+        if (s.matchesEvent(
+          networkId: channel.networkId,
+          transportStreamId: channel.transportStreamId,
+          serviceId: channel.serviceId,
+          eventId: event.eventId,
+          start: event.start,
+        )) {
+          reservation = s;
+          break;
+        }
+      }
+    }
     return Scaffold(
       appBar: AppBar(title: const Text('番組の詳細')),
       body: ListView(
@@ -443,8 +465,82 @@ class PixelaEpgEventDetailPage extends StatelessWidget {
               label: const Text('視聴'),
             ),
           ],
+          // Reserving (design section 10): only while the
+          // event has not ended and the reservation list has
+          // loaded, so the button never shows a stale state.
+          if (!ended && schedules != null) ...[
+            const SizedBox(height: 24),
+            if (reservation == null)
+              FilledButton.icon(
+                onPressed: () => _reserve(context, ref),
+                icon: const Icon(Icons.schedule),
+                label: const Text('予約する'),
+              )
+            else ...[
+              Row(
+                children: [
+                  Icon(Icons.check_circle,
+                      color: theme.colorScheme.primary),
+                  const SizedBox(width: 8),
+                  const Text('予約済み'),
+                ],
+              ),
+              const SizedBox(height: 12),
+              OutlinedButton.icon(
+                onPressed: () =>
+                    _cancelReservation(context, ref, reservation!),
+                icon: const Icon(Icons.delete_outline),
+                label: const Text('予約を取り消す'),
+              ),
+            ],
+          ],
         ],
       ),
     );
+  }
+
+  /// Creates an event-based reservation for this event
+  /// (the guide's display title, fixed measured values).
+  Future<void> _reserve(BuildContext context, WidgetRef ref) async {
+    try {
+      await ref
+          .read(pixelaScheduleServiceProvider(registration))
+          .createEventSchedule(
+            title: event.title ?? '',
+            eventId: event.eventId,
+            networkId: channel.networkId,
+            transportStreamId: channel.transportStreamId,
+            serviceId: channel.serviceId,
+            start: event.start,
+            durationSeconds: event.duration.inSeconds,
+          );
+    } on NasneError catch (e) {
+      if (context.mounted) showSnack(context, userMessageForError(e));
+      return;
+    }
+    ref.invalidate(pixelaSchedulesProvider(registration));
+    if (context.mounted) showSnack(context, '予約しました');
+  }
+
+  /// Deletes this event's reservation after confirmation;
+  /// the page stays open and the button returns to 予約する.
+  Future<void> _cancelReservation(
+      BuildContext context, WidgetRef ref, PixelaRecordSchedule s) async {
+    final ok = await confirmDialog(
+      context,
+      title: '予約を削除',
+      message: '${formatDateTimeWithWeekdayJst(s.start)} の予約を削除しますか？',
+    );
+    if (!ok) return;
+    try {
+      await ref
+          .read(pixelaScheduleServiceProvider(registration))
+          .deleteSchedule(s.id);
+    } on NasneError catch (e) {
+      if (context.mounted) showSnack(context, userMessageForError(e));
+      return;
+    }
+    ref.invalidate(pixelaSchedulesProvider(registration));
+    if (context.mounted) showSnack(context, '予約を削除しました');
   }
 }

@@ -6,6 +6,7 @@ library;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:tmhb/app/providers.dart';
 import 'package:tmhb/app/state.dart';
 import 'package:tmhb/core/core.dart';
 import 'package:tmhb/ui/format.dart';
@@ -114,4 +115,174 @@ void main() {
     // test runs at an arbitrary hour): no viewing action is
     // asserted here.
   });
+
+  testWidgets('a future event offers reserving', (tester) async {
+    await _pumpDetail(tester, const <PixelaRecordSchedule>[]);
+    expect(find.text('予約する'), findsOneWidget);
+    expect(find.text('予約済み'), findsNothing);
+  });
+
+  testWidgets('tapping 予約する creates the reservation', (tester) async {
+    final calls = <(String, Map<String, String>)>[];
+    await _pumpDetail(tester, const <PixelaRecordSchedule>[],
+        soapCall: (action, args) async {
+      calls.add((action, args));
+      return const SoapResponse({
+        'RecordScheduleID': '0x00000002',
+        'Result': _createEcho,
+        'UpdateID': '4',
+      });
+    });
+    await tester.tap(find.text('予約する'));
+    await tester.pumpAndSettle();
+    expect(calls.length, 1);
+    expect(calls[0].$1, 'X_CreateRecordSchedule');
+    expect(calls[0].$2['Elements'], contains('<title>明日の番組</title>'));
+    expect(calls[0].$2['Elements'],
+        contains('<scheduledEventID>0x0065</scheduledEventID>'));
+    expect(find.text('予約しました'), findsOneWidget);
+  });
+
+  testWidgets('a reserved event offers cancelling', (tester) async {
+    final calls = <(String, Map<String, String>)>[];
+    await _pumpDetail(tester, [_reserved()], soapCall: (action, args) async {
+      calls.add((action, args));
+      return const SoapResponse({});
+    });
+    expect(find.text('予約済み'), findsOneWidget);
+    expect(find.text('予約を取り消す'), findsOneWidget);
+    await tester.tap(find.text('予約を取り消す'));
+    await tester.pumpAndSettle();
+    expect(find.text('予約を削除'), findsOneWidget);
+    await tester.tap(find.text('削除').last);
+    await tester.pumpAndSettle();
+    expect(calls.length, 1);
+    expect(calls[0].$1, 'X_DeleteRecordSchedule');
+    expect(calls[0].$2['RecordScheduleID'], '0x00000002');
+    expect(find.text('予約を削除しました'), findsOneWidget);
+  });
 }
+
+/// The reservation the fake service lists for the future
+/// event below (tomorrow 10:00 JST, 30 minutes).
+PixelaRecordSchedule _reserved() {
+  final start = _todayStart().add(const Duration(days: 1, hours: 10));
+  return PixelaRecordSchedule(
+    id: '0x00000002',
+    title: '明日の番組',
+    label: '',
+    scheduleClass: 'epg',
+    desiredPriority: 'default',
+    desiredRecordQuality: 'AVC-HI-RES',
+    eventId: 101,
+    networkId: 0x7fe0,
+    transportStreamId: 0x7fe0,
+    serviceId: 0x0400,
+    objectType: 'tb',
+    start: start,
+    durationSeconds: 1800,
+    totalDesiredRecordCount: 1,
+    timeMigration: 1,
+    scheduleState: 'idle',
+    currentRecordCount: 0,
+    failRecordCount: 0,
+    failRecordState: '0x00000000',
+    repeatDayOfTheWeek: 1,
+  );
+}
+
+/// Pumps the guide (with the future event), switches to
+/// tomorrow's day chip, opens the future event's detail,
+/// and leaves the reservation list and service faked.
+Future<void> _pumpDetail(WidgetTester tester,
+    List<PixelaRecordSchedule> schedules,
+    {PixelaScheduleSoapCall? soapCall}) async {
+  await tester.pumpWidget(
+    ProviderScope(
+      overrides: [
+        pixelaEpgGuideProvider(_pixela)
+            .overrideWith((ref) async => _futureGuide()),
+        pixelaLiveChannelsProvider(_pixela)
+            .overrideWith((ref) async => _bands),
+        pixelaSchedulesProvider(_pixela)
+            .overrideWith((ref) async => schedules),
+        pixelaScheduleServiceProvider(_pixela).overrideWithValue(
+          PixelaScheduleService(registration: _pixela, soapCall: soapCall),
+        ),
+      ],
+      child: const MaterialApp(home: PixelaEpgScreen(registration: _pixela)),
+    ),
+  );
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 100));
+  final tomorrow = _todayStart().add(const Duration(days: 1));
+  final wall = tomorrow.add(const Duration(hours: 9));
+  await tester.tap(find.text(
+      '${wall.month}/${wall.day} ${formatWeekdayJst(tomorrow)}'));
+  await tester.pumpAndSettle();
+  await tester.ensureVisible(find.text('明日の番組'));
+  await tester.pumpAndSettle();
+  await tester.tap(find.text('明日の番組'));
+  await tester.pumpAndSettle();
+  expect(find.text('番組の詳細'), findsOneWidget);
+}
+
+/// The guide gains a future event (tomorrow 10:00 JST) so
+/// the detail page's reservation section is active.
+EpgGuide _futureGuide() {
+  final guide = _guide();
+  final day = _todayStart().add(const Duration(days: 1));
+  const channel = Channel(
+    broadcastingType: 2,
+    networkId: 0x7fe0,
+    transportStreamId: 0x7fe0,
+    serviceId: 0x0400,
+    serviceType: 1,
+    channelNumber: 1,
+    serviceName: 'テスト局',
+  );
+  return EpgGuide(
+    broadcastingType: 2,
+    services: [
+      EpgServiceGuide(
+        channel: channel,
+        events: [
+          ...guide.services.first.events,
+          EpgEvent(
+            eventId: 101,
+            start: day.add(const Duration(hours: 10)),
+            duration: const Duration(minutes: 30),
+            title: '明日の番組',
+            description: '明日の説明文',
+          ),
+        ],
+      ),
+    ],
+  );
+}
+
+/// The create echo for the future event (root `<srs>`).
+const _createEcho = '''
+<srs>
+<item id="0x00000002">
+<title>明日の番組</title>
+<label></label>
+<class>epg</class>
+<desiredPriority>default</desiredPriority>
+<desiredRecordQuality>AVC-HI-RES</desiredRecordQuality>
+<scheduledEventID>0x0065</scheduledEventID>
+<scheduledNetworkID>0x7fe0</scheduledNetworkID>
+<scheduledTransportStreamID>0x7fe0</scheduledTransportStreamID>
+<scheduledServiceID>0x0400</scheduledServiceID>
+<arib:objectType>tb</arib:objectType>
+<scheduledStartDateTime>2026-12-07T10:00:00</scheduledStartDateTime>
+<scheduledDuration>1800</scheduledDuration>
+<totalDesiredRecordCount>1</totalDesiredRecordCount>
+<timeMigration>1</timeMigration>
+<scheduleState>idle</scheduleState>
+<currentRecordCount>0</currentRecordCount>
+<failRecordCount>0</failRecordCount>
+<failRecordState>0x00000000</failRecordState>
+<repeatDayOfTheWeek>0x00000001</repeatDayOfTheWeek>
+</item>
+</srs>''';

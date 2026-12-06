@@ -743,6 +743,13 @@ final pixelaEpgGuideProvider =
   },
 );
 
+/// A PIXELA tuner's reservations (design section 10), in
+/// start order.
+final pixelaSchedulesProvider = FutureProvider.autoDispose
+    .family<List<PixelaRecordSchedule>, RegisteredPixela>(
+  (ref, reg) => ref.watch(pixelaScheduleServiceProvider(reg)).listSchedules(),
+);
+
 /// Recorded-title counts (current / maximum).
 class TitleCounts {
   const TitleCounts(this.count, this.max);

@@ -2,7 +2,7 @@
 /// section 9): fetches the tuner's per-TS EPG database over a
 /// plain GET (no pairing) and converts it to the shared
 /// [EpgGuide] model. Terrestrial only, like the live catalog;
-/// view-only — the tuner's reservation surface is unmeasured.
+/// reservations from the guide live in design section 10.
 library;
 
 import 'package:http/http.dart' as http;

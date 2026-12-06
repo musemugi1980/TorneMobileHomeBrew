@@ -170,6 +170,16 @@ final pixelaEpgGuideServiceProvider =
   ),
 );
 
+/// The PIXELA reservation service (design section 10):
+/// plain SOAP, no pairing.
+final pixelaScheduleServiceProvider =
+    Provider.family<PixelaScheduleService, RegisteredPixela>(
+  (ref, registration) => PixelaScheduleService(
+    registration: registration,
+    soap: SoapTransport(client: ref.watch(httpClientProvider)),
+  ),
+);
+
 /// The PIXELA live playback engine for one registered tuner.
 final pixelaPlaybackEngineProvider =
     Provider.family<PixelaPlaybackEngine, RegisteredPixela>(

@@ -14,6 +14,7 @@ import '../app/state.dart';
 import '../core/core.dart';
 import 'error_messages.dart';
 import 'format.dart';
+import 'pixela_schedules_screen.dart';
 import 'schedule_form.dart';
 import 'tv_focus.dart';
 import 'widgets.dart';
@@ -33,17 +34,11 @@ class _SchedulesScreenState extends ConsumerState<SchedulesScreen> {
 
   @override
   Widget build(BuildContext context) {
-    // A selected PIXELA tuner has no schedules (design
-    // section 8.4).
+    // A selected PIXELA tuner shows its own reservation
+    // list (design section 10).
     final device = ref.watch(selectedDeviceProvider);
     if (device is SelectedPixelaDevice) {
-      return Scaffold(
-        appBar: AppBar(title: const Text('予約')),
-        body: UnsupportedDeviceView(
-          onWatchLive: () =>
-              ref.read(tabIndexProvider.notifier).select(AppTabs.live),
-        ),
-      );
+      return PixelaSchedulesScreen(registration: device.registration);
     }
     final reg = switch (device) {
       SelectedNasneDevice(:final registration) => registration,
