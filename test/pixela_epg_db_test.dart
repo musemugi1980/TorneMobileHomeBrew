@@ -6,7 +6,10 @@ import 'package:tmhb/core/core.dart';
 
 /// The EPG database parser against real captures from the
 /// user's SB-TV06-WRIP (2026-12-06, terrestrial NHK TS
-/// 0x7fe0 and the commercial 日テレ TS 0x7fe2). The golden
+/// 0x7fe0, the commercial 日テレ TS 0x7fe2, and the TBS /
+/// テレビ朝日 / テレビ東京 / フジテレビ TSs 0x7fe3-0x7fe6,
+/// whose writers use further extended-header shapes and
+/// JIS X 0213 plane-1 designations mid-text). The golden
 /// files are the reference decoder's output for the same
 /// payloads (the Python decoder written against the device,
 /// itself verified byte-exact against the device's DIDL for
@@ -92,6 +95,53 @@ void main() {
           (r) => r.serviceId == 0x0410 && r.eventId == 0x2d7e);
       expect(dash.title,
           'ザ！鉄腕！ＤＡＳＨ！！🈑福島２６年目の大収穫祭！悲願１０年…一等米なるか？');
+    });
+  });
+
+  group('PixelaEpgDatabase on the TBS capture', () {
+    // A third real capture (2026-12-06, the TBS TS, network
+    // 0x7fe3): its records carry the all-zero extended
+    // header field and designate JIS X 0213 plane 1 for
+    // stretches of title text.
+    final body =
+        File('test/fixtures/pixela_epg_tb_7fe3.bin').readAsBytesSync();
+
+    test('record count and fields match the reference', () {
+      _expectCorpusMatches('test/fixtures/pixela_epg_tb_7fe3.bin',
+          'test/fixtures/pixela_epg_golden_7fe3.json', 0x7fe3);
+    });
+
+    test('the reported garbled events decode cleanly', () {
+      final db = PixelaEpgDatabase.parse(body, transportStreamId: 0x7fe3);
+      // Ｎスタ (2026-12-06 17:30): the plane-1 stretch is
+      // the whole subtitle after the [字] mark.
+      final nsta = db.records
+          .singleWhere((r) => r.serviceId == 0x0418 && r.eventId == 0xc847);
+      expect(nsta.title,
+          'Ｎスタ🈑　▽音楽を通じて知ってもらう刑務所の取り組み▽ほか最新ニュース');
+      // The ＶＩＶＡＮＴ drama digest (13:30): the extended
+      // header's split puts the whole title back together.
+      final vivant = db.records
+          .singleWhere((r) => r.serviceId == 0x0418 && r.eventId == 0xc840);
+      expect(vivant.title,
+          '大ヒット公開中！映画『ＶＩＶＡＮＴ』これまでの物語をイチから徹底解説ＳＰ🈑');
+    });
+  });
+
+  group('PixelaEpgDatabase on the remaining station captures', () {
+    test('テレビ朝日 TS 0x7fe4 matches the reference', () {
+      _expectCorpusMatches('test/fixtures/pixela_epg_tb_7fe4.bin',
+          'test/fixtures/pixela_epg_golden_7fe4.json', 0x7fe4);
+    });
+
+    test('テレビ東京 TS 0x7fe5 matches the reference', () {
+      _expectCorpusMatches('test/fixtures/pixela_epg_tb_7fe5.bin',
+          'test/fixtures/pixela_epg_golden_7fe5.json', 0x7fe5);
+    });
+
+    test('フジテレビ TS 0x7fe6 matches the reference', () {
+      _expectCorpusMatches('test/fixtures/pixela_epg_tb_7fe6.bin',
+          'test/fixtures/pixela_epg_golden_7fe6.json', 0x7fe6);
     });
   });
 
