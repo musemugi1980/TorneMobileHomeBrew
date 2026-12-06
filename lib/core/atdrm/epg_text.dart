@@ -83,6 +83,34 @@ class _Tables {
     for (final e in (_json['gaiji'] as Map<String, dynamic>).entries)
       int.parse(e.key): e.value as String,
   };
+  late final Map<int, List<int>> plane2 = {
+    for (final e in (_json['plane2'] as Map<String, dynamic>).entries)
+      int.parse(e.key): (e.value as String).runes.toList(),
+  };
+}
+
+/// The character at JIS X 0213 plane 1 (ku, cell), both
+/// 1-based: the X 0213 difference table wins over the
+/// X 0208 base (additions and remapped codepoints alike),
+/// as in the standard decoder.
+String? _plane1Char(int ku, int cell) {
+  if (ku < 1 || cell < 1 || cell > 94) return null;
+  final t = _Tables.instance;
+  final index = (ku - 1) * 94 + (cell - 1);
+  final over = t.x0213[index];
+  if (over != null) return over;
+  final base = index >= 0 && index < t.kanjiBase.length
+      ? t.kanjiBase[index]
+      : 0;
+  return base != 0 ? String.fromCharCode(base) : null;
+}
+
+/// The character at JIS X 0213 plane 2 (ku, cell), both
+/// 1-based, or null when the row / cell is unmapped.
+String? _plane2Char(int ku, int cell) {
+  final row = _Tables.instance.plane2[ku];
+  if (row == null || cell - 1 < 0 || cell - 1 >= row.length) return null;
+  return String.fromCharCode(row[cell - 1]);
 }
 
 /// The character at JIS X 0208 (ku, cell), both 1-based, or null
@@ -200,6 +228,13 @@ String _twoByte(int code, String kind) {
     }
     return _jisChar(ku, b2 - 0x20) ?? '?';
   }
+  // Rows 1-84: plane 1 is the X 0208 repertoire as remapped
+  // by X 0213; plane 2 has its own rows. Both mirror the
+  // standard decoder (the reference originally returned '?'
+  // for every non-kanji pair here, which garbled titles of
+  // stations whose writers designate plane 1 mid-text).
+  if (kind == 'plane1') return _plane1Char(ku, b2 - 0x20) ?? '?';
+  if (kind == 'plane2') return _plane2Char(ku, b2 - 0x20) ?? '?';
   if (kind != 'kanji') return '?';
   return _jisChar(ku, b2 - 0x20) ?? '?';
 }
