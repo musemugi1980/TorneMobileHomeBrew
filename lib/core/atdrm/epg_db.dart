@@ -212,8 +212,12 @@ class PixelaEpgDatabase {
       // The text follows the last 'jpn\0' within the record's
       // bounds: jpn\0 itself, 3 zero bytes and 2 length bytes
       // precede it in the plain form; records with the
-      // extended header (40 03, then 01 00 00 00 00 00 00 00)
-      // carry 10 more bytes before the same 2 length bytes.
+      // extended header (40 03, then an 8-byte per-record
+      // field) carry 10 more bytes before the same 2 length
+      // bytes. The field's content is not a fixed pattern
+      // (01 00 .., all zeros, a second 'jpn', event-id-like
+      // values); the 40 03 marker alone decides, as in the
+      // reference decoder.
       var jpn = -1;
       for (var j = segEnd - 4; j >= i; j--) {
         if (plain[j] == 0x6a &&
@@ -228,15 +232,7 @@ class PixelaEpgDatabase {
       var textStart = jpn + 9;
       if (jpn + 19 <= segEnd &&
           plain[jpn + 7] == 0x40 &&
-          plain[jpn + 8] == 0x03 &&
-          plain[jpn + 9] == 0x01 &&
-          plain[jpn + 10] == 0x00 &&
-          plain[jpn + 11] == 0x00 &&
-          plain[jpn + 12] == 0x00 &&
-          plain[jpn + 13] == 0x00 &&
-          plain[jpn + 14] == 0x00 &&
-          plain[jpn + 15] == 0x00 &&
-          plain[jpn + 16] == 0x00) {
+          plain[jpn + 8] == 0x03) {
         textStart = jpn + 19;
       }
       // The 2 bytes right before the text are the title and
