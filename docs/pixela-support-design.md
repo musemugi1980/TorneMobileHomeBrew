@@ -287,7 +287,8 @@ PIXELA 実装:
 - Phase 5: デバイス選択の統合 (§8)。設定画面で選んだ 1 台を
   全タブの対象にする。
 - Phase 6: 番組表 (§9)。地デジのみ、閲覧専用。
-- Phase 7 以降の候補: 録画対応 (録画一覧・録画再生・予約。別途設計する)、
+- Phase 7: 予約 (§10)。一覧・番組表からの作成・削除。
+- Phase 8 以降の候補: 録画対応 (録画一覧・録画再生。別途設計する)、
   BS/CS の選局実測と有効化、THRU の実測、
   `X_SetTranscodeSetting` の挙動実測、
   `X_DeleteClientID` による機器側解除の実測。
@@ -369,7 +370,7 @@ Phase 5 では選択を「使うデバイスは 1 台」に統合する。
 
 §8.4 で「このデバイスでは利用できません」とした番組表タブを、
 PIXELA 選択時は実データで置き換える。地デジのみ、閲覧専用
-(予約は `X_ScheduledRecording` が未実測のため扱わない)。
+(予約は Phase 7 で扱う — §10)。
 
 ### 9.1 取得経路 (実測済み)
 
@@ -477,7 +478,7 @@ PIXELA 選択時は実データで置き換える。地デジのみ、閲覧専�
   見た目と操作を揃えた PIXELA 専用画面とする。
 - 番組タップ → 詳細 → 放送中なら「視聴」で PIXELA の
   ライブ視聴 (チャンネル詳細を経由) に進む。予約アクション
-  は出さない。
+  は Phase 7 (§10) で番組詳細に追加した。
 - キャッシュは初版ではメモリ内のみ (タブを開いたときに
   取得、更新ボタンで再取得)。機器側が 1 日 2 回しか
   更新しないため、永続キャッシュは後続で判断する。
@@ -494,3 +495,96 @@ PIXELA 選択時は実データで置き換える。地デジのみ、閲覧専�
   NHK 総合の TS で 8 日分 (詳細レコード 994 件)。
 - BS/CS の EPG URL の形式・分量。BS/CS の有効化と
   合わせて後続で実測する。
+
+## 10. 予約 (Phase 7)
+
+§8.4 / §9 で「このデバイスでは利用できません」としてきた
+予約タブを、PIXELA 選択時は実データで置き換え、番組表の
+番組詳細から予約を作成できるようにする。対象は地デジの
+イベント指定予約の一覧・作成・削除のみ。
+
+### 10.1 実測 (2026-12-06、実機 SB-TV06-WRIP)
+
+- サービスは `urn:schemas-pixela.jp:service:X_ScheduledRecording:1`、
+  コントロール URL は `/upnp/control/X_ScheduledRecording`、
+  SCPD は `/X_ScheduledRecording.xml`。SCPD には 8 つの
+  アクションがある。
+- **ペアリングは不要**。読み取り・作成・削除のすべてが
+  素の SOAP で通る (ライブ視聴の atDRM セッションとは
+  無関係)。
+- 動作するアクション:
+  - `X_BrowseRecordSchedules` (Filter / StartingIndex /
+    RequestedCount / SortCriteria → Result /
+    NumberReturned / TotalMatches / UpdateID)
+  - `X_CreateRecordSchedule` (Elements →
+    RecordScheduleID / Result / UpdateID)
+  - `X_DeleteRecordSchedule` (RecordScheduleID)
+  - `X_GetRecordState` (→ RecordState。待機中は
+    `READY` のみが返り、BroadcastWave / ServiceId は
+    返らない)
+- SCPD にあるがファームが実装していないアクション
+  (HTTP 500 `Invalid Action`):
+  `X_EnableRecordSchedule`、`X_DisableRecordSchedule`、
+  `X_GetRecordScheduleConflicts`。有効 / 無効の切り替えと
+  競合チェックは使わない。
+- 一覧の Result は `<scheduleList>` をルートに `<item>`
+  が並ぶ。作成の Result はルートが `<srs>` で、`<item>`
+  の形は同じ。item の項目:
+  - `id` 属性 (`0x00000001` 形式。作成時に機器が採番)
+  - title / label / class (`epg` = イベント指定)
+  - desiredPriority (`default`) / desiredRecordQuality
+    (`AVC-HI-RES`)
+  - scheduledEventID / scheduledNetworkID /
+    scheduledTransportStreamID / scheduledServiceID
+    (いずれも `0x....` 形式)
+  - `arib:objectType` (`tb`)
+  - scheduledStartDateTime (時刻帯なしの ISO 形式 =
+    JST の壁時計)、scheduledDuration (秒。EPG の
+    durationSec と同じ値が往復する)
+  - totalDesiredRecordCount / timeMigration (1 =
+    番組の時刻変更に追随)
+  - scheduleState (`idle` 等) / currentRecordCount /
+    failRecordCount / failRecordState
+  - repeatDayOfTheWeek (単発の実測値は `0x00000001`。
+    ビットの意味は未実測)
+- 作成の Elements はルート `<recordScheduleParts>` に
+  上記の書き込み可能項目 (id と状態系を除く) を置く形で、
+  実在イベント (日テレ ev 0x2d7e) に対してそのまま
+  受け付けられた。作成 → 一覧 → 削除の往復を実測済み。
+
+### 10.2 設計
+
+- モデルは `PixelaRecordSchedule`
+  (`lib/core/models/pixela_schedule.dart`)。開始時刻は
+  JST 壁時計のテキストから真の時刻に変換して持つ。
+  XML の解析と Elements の生成は
+  `lib/core/atdrm/record_schedule.dart` に置く
+  (EPG データベースと同じく機器方言の層)。
+- サービスは `PixelaScheduleService`
+  (`lib/core/services/pixela_schedules.dart`)。
+  SoapTransport で素の SOAP を送る (ペアリングなし)。
+  一覧は TotalMatches までページングする。
+- 作成は番組表のイベントから行う。Elements の項目は
+  実測した形に固定する: class は `epg`、画質は
+  `AVC-HI-RES`、desiredPriority は `default`、
+  totalDesiredRecordCount は 1、timeMigration は 1、
+  repeatDayOfTheWeek は単発の実測値 `0x00000001`。
+  タイトルは番組表の表示タイトルを使う (公式アプリの
+  実測 item も番組名そのものだった)。
+- 予約タブ: PIXELA 選択時は `PixelaSchedulesScreen`
+  (開始順の一覧、更新ボタン、タップで詳細、詳細から
+  削除を確認ダイアログ付きで行う)。チャンネル名は
+  ライブカタログの (networkId, transportStreamId,
+  serviceId) で引く。
+- 番組詳細: 終了していない番組に「予約する」を出す。
+  (networkId, transportStreamId, serviceId, eventId,
+  開始時刻) が一致する予約があれば「予約済み」と
+  「予約を取り消す」を出す。作成・取り消しの後は
+  予約一覧プロバイダを無効化する。
+- 繰り返し予約と手動 (時刻指定) 予約は、一覧では
+  そのまま表示するが、作成と編集はしない (繰り返し
+  ビットの意味と manual クラスの形が未実測のため)。
+  既存予約の編集もしない (削除 + 再作成で代替)。
+- 対象外: 有効 / 無効、競合チェック、録画一覧・
+  録画再生 (後続フェーズ)、BS/CS (EPG と同じく
+  地デジのみ)。
