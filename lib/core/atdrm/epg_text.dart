@@ -1,49 +1,62 @@
 /// Text decoding for the PIXELA EPG database
 /// (docs/pixela-support-design.md section 9.2).
 ///
-/// The database's text is an ARIB STD-B24 dialect that the
-/// standard decoder ([decodeAribB24]) does not cover: GL pairs
-/// are JIS X 0208, GR bytes are single characters whose row is
-/// selected by state (row 4 hiragana by default, ESC | switches
-/// to row 5 katakana, ESC } back to row 4), SO starts a
-/// fullwidth alphanumeric run that the encoder often leaves
-/// unterminated (it ends when a kanji pair plainly resumes),
-/// and ESC ~ opens a row-3 (fullwidth ASCII) group that ends
-/// when its parentheses balance, at NSZ in the size-wrapped
-/// form, or when plain text plainly resumes (a lone 0xAD right
-/// after a pair also ends it: that byte is the hiragana い,
-/// not the row-3 dash).
+/// The database's text is ARIB STD-B24 written by an encoder
+/// that drops some of the shift bytes the standard assumes.
+/// The decoder is a faithful B24 state machine — four graphic
+/// sets, locking and single shifts, set designations — plus
+/// the compensations the device's writer needs:
 ///
-/// SO/SI are GL-side shifts: the GR row persists across them
-/// (ニュース７'s ス, ラーメン after a [字] mark — both verified
-/// against the official app). ESC $ ) ; designates G1 to the
-/// ARIB additional character set for the rest of the text: an
-/// SO run under that designation carries two-byte additional
-/// characters (the [字] mark, ‼, …) instead of fullwidth
-/// ASCII. Without the designation, (0x7a, xx) / (0x7d, xx)
-/// pairs at segment boundaries are attributes, not text, and
-/// are skipped; inside the description the same pairs follow
-/// its ESC $ ; item separators.
+///  * GL starts on the kanji set, GR on the hiragana set
+///    (JIS X 0208 row 4); ESC | invokes the katakana set
+///    (row 5) into GR, ESC } the hiragana set, ESC ~ the
+///    alphanumeric set (row 3, fullwidth ASCII).
+///  * SO/SI are GL-side shifts: the GR invocation persists
+///    across them (ニュース７'s ス, ラーメン after a [字]
+///    mark — both verified against the official app).
+///  * ESC $ ) ; designates G1 to the kanji set, whose rows
+///    85+ are the ARIB additional characters: an SO run under
+///    that designation carries two-byte additional characters
+///    (the [字] mark, ‼, …) instead of fullwidth ASCII.
+///  * The writer often omits the LS0 that ends an
+///    alphanumeric GL run: the run also ends where a kanji
+///    pair plainly resumes — a non-letter byte >= 0x40
+///    followed by a byte <= 0x3f forming a valid pair, or a
+///    byte in 0x21-0x24 starting two valid pairs in a row
+///    (▽最新 after "ZIP!").
+///  * Inside an alphanumeric GR span, a katakana-row pair
+///    (first byte 0x25) means plain text resumed without a
+///    closing shift: the pair still decodes, and GR falls
+///    back to the hiragana set. Hiragana-row pairs (0x24)
+///    do not end the span (Ｊ３ follows them in row 3).
+///  * A lone 0xAD right after a pair, while the alphanumeric
+///    set is invoked, is the hiragana い, not the row-3
+///    dash: the span was just a label such as "１分ＰＲ".
+///    A 0xAD inside a run of group singles stays the dash
+///    (６０－７０).
+///  * The writer emits ！ as the bare GR byte 0xA1 without
+///    switching the GR set; right after a kanji pair it
+///    reads as ！, never as the small kana ぁ/ァ
+///    (スタート！, 迫る！, …).
+///  * MSZ (0x89) / NSZ (0x8a) are size controls only: the
+///    commercial encoder wraps alphanumeric spans in them
+///    (ESC ~ 89 ..singles.. 8a) but the GR invocation
+///    persists past NSZ — a single after the span is still
+///    alphanumeric (祭！ after a ２６ span).
+///  * The kana sets end with punctuation singles: FA=。,
+///    FB=「, FC=」, FD=、, FE=・ (the shared B24 tables'
+///    layout; 『/』 are row-1 pairs, not singles).
 ///
-/// This is a port of the reference decoder written against the
-/// real device payload; the fixture test compares its output
-/// against the reference over every record of a real capture.
-/// Character tables are shared with the standard decoder
-/// (arib_b24_tables.dart).
+/// This is a port of the reference decoder written against
+/// the real device payload; the fixture test compares its
+/// output against the reference over every record of two
+/// real captures. Character tables are shared with the
+/// standard decoder (arib_b24_tables.dart).
 library;
 
 import 'dart:convert';
 
 import '../arib_b24_tables.dart';
-
-/// GR bytes that are punctuation regardless of the current row.
-const _special = {
-  0xfa: '。',
-  0xfb: '『',
-  0xfc: '』',
-  0xfd: '、',
-  0xfe: '・',
-};
 
 /// The JIS X 0208 / ARIB additional-character tables, parsed
 /// once from the shared JSON (the same source the standard
@@ -57,6 +70,11 @@ class _Tables {
       _Tables._(jsonDecode(aribB24TablesJson) as Map<String, dynamic>);
 
   late final List<int> kanjiBase = (_json['kanjiBase'] as List).cast<int>();
+  late final List<int> plane1High =
+      (_json['plane1High'] as String).runes.toList();
+  late final List<int> hiragana = (_json['hiragana'] as String).runes.toList();
+  late final List<int> katakana = (_json['katakana'] as String).runes.toList();
+  late final List<int> ank = (_json['ank'] as String).runes.toList();
   late final Map<int, String> x0213 = {
     for (final e in (_json['x0213'] as Map<String, dynamic>).entries)
       int.parse(e.key): e.value as String,
@@ -91,237 +109,315 @@ bool _validPair(int b1, int b2) =>
     b2 <= 0x7e &&
     _jisChar(b1 - 0x20, b2 - 0x20) != null;
 
+/// Graphic-set kinds, named as in the reference decoder.
+const _twoByteKinds = {'kanji', 'plane1', 'plane2', 'blank2'};
+
+/// ESC final byte -> designated graphic-set kind.
+const _charsets = {
+  0x42: 'kanji',
+  0x39: 'plane1',
+  0x3a: 'plane2',
+  0x3b: 'kanji',
+  0x4a: 'alnum',
+  0x30: 'hiragana',
+  0x31: 'katakana',
+  0x49: 'ank',
+  0x36: 'alnum',
+  0x37: 'hiragana',
+  0x38: 'katakana',
+  0x32: 'blank',
+  0x33: 'blank',
+  0x34: 'blank',
+  0x35: 'blank',
+};
+
+/// ESC locking-shift byte -> (GL set index, GR set index);
+/// a null side keeps its invocation.
+const _locking = <int, (int?, int?)>{
+  0x6e: (2, null), // LS2
+  0x6f: (3, null), // LS3
+  0x7e: (null, 1), // ESC ~ : GR := G1
+  0x7d: (null, 2), // ESC } : GR := G2
+  0x7c: (null, 3), // ESC | : GR := G3
+};
+
+/// C0 / C1 controls that consume parameter bytes.
+const _c0Params = {0x16: 1, 0x1c: 2};
+const _c1Params = {
+  0x8b: 1,
+  0x90: 1,
+  0x91: 1,
+  0x92: 1,
+  0x93: 1,
+  0x94: 1,
+  0x97: 1,
+  0x98: 1,
+  0x9d: 2,
+};
+
+/// One single-byte graphic character of the given kind;
+/// [code] is the 7-bit code (0x21-0x7e).
+String _oneByte(int code, String kind) {
+  final t = _Tables.instance;
+  switch (kind) {
+    case 'alnum':
+      return String.fromCharCode(code + 0xfee0);
+    case 'hiragana':
+      if (code >= 0x74 && code <= 0x76) return ''; // reserved cells
+      final i = code - 0x21;
+      return i >= 0 && i < t.hiragana.length
+          ? String.fromCharCode(t.hiragana[i])
+          : '';
+    case 'katakana':
+      final i = code - 0x21;
+      return i >= 0 && i < t.katakana.length
+          ? String.fromCharCode(t.katakana[i])
+          : '';
+    case 'ank':
+      final i = code - 0x21;
+      if (i < 0 || i >= t.ank.length) return '';
+      final c = t.ank[i];
+      return c == 0xfffd ? '' : String.fromCharCode(c);
+    default:
+      return ''; // blank / mosaic / DRCS: no text
+  }
+}
+
+/// One two-byte graphic character; [code] packs the two 7-bit
+/// codes. Undecodable cells become '?', as in the reference.
+String _twoByte(int code, String kind) {
+  final b1 = code >> 8;
+  final b2 = code & 0xff;
+  final ku = b1 - 0x20;
+  if (ku >= 85) {
+    // The ARIB additional characters live in rows 85+.
+    if (kind == 'plane1') {
+      final t = _Tables.instance.plane1High;
+      final idx = (ku - 85) * 94 + (b2 - 0x21);
+      return idx >= 0 && idx < t.length
+          ? String.fromCharCode(t[idx])
+          : '?';
+    }
+    return _jisChar(ku, b2 - 0x20) ?? '?';
+  }
+  if (kind != 'kanji') return '?';
+  return _jisChar(ku, b2 - 0x20) ?? '?';
+}
+
 /// Decodes one side (title or description) of a record's text.
 /// Never throws; undecodable cells become '?', as in the
 /// reference decoder.
 String decodePixelaEpgText(List<int> b) {
   final out = StringBuffer();
+  final g = ['kanji', 'alnum', 'hiragana', 'katakana'];
+  var gl = 0;
+  var gr = 2;
+  int? single; // single-shifted set index (SS2 / SS3)
+  var runLen = 0; // GL alphanumeric chars in a row (run-end rule)
+  var prevGr = false; // previous token was a GR single (lone-AD rule)
+  var prevPair = false; // previous token was a kanji pair (A1 rule)
   var i = 0;
-  var single = false; // inside a SO run
-  var gaijiRun = false; // the SO run carries additional characters
-  var g1Gaiji = false; // G1 designated to the additional set
-  var row = 4; // GR row: 4 hiragana, 5 katakana, 3 fullwidth ASCII
-  var inG3 = false; // inside an ESC ~ group (row 3)
-  var g3Depth = 0; // parenthesis depth inside the group
-  var g3Prev = false; // previous token was a GR single of the group
-  var boundary = true; // at a segment boundary: (0x7a, xx) /
-  // (0x7d, xx) pairs here are attributes, not text
-  var runLen = 0; // characters emitted for the current SO run
-  while (i < b.length) {
+  final n = b.length;
+  while (i < n) {
     final c = b[i];
-    if (c == 0x1b) {
-      // ESC sequences.
-      final n1 = i + 1 < b.length ? b[i + 1] : 0;
-      boundary = true;
-      if (n1 == 0x24) {
-        // ESC $ X — a designation. ESC $ ) X designates G1
-        // (4 bytes): X == ';' selects the ARIB additional
-        // character set. Other ESC $ forms are 3 bytes; the
-        // description's ESC $ ; item separator is one of them
-        // and is simply skipped here (the split by length has
-        // already happened in the parser).
-        if (i + 2 < b.length && b[i + 2] == 0x29) {
-          g1Gaiji = i + 3 < b.length && b[i + 3] == 0x3b;
-          i += 4;
+    if (c <= 0x20 || c == 0x7f || c == 0xa0 || c == 0xff) {
+      i += 1;
+      if (c == 0x0d) {
+        out.write('\n');
+        if (i < n && b[i] == 0x0a) i += 1;
+        runLen = 0;
+        prevGr = false;
+        prevPair = false;
+      } else if (c == 0x0a) {
+        out.write('\n');
+        runLen = 0;
+        prevGr = false;
+        prevPair = false;
+      } else if (c == 0x20 || c == 0xa0) {
+        out.write('　');
+        runLen = 0;
+        prevGr = false;
+        prevPair = false;
+      } else if (c == 0x0e) {
+        gl = 1; // LS1: GL := G1
+        runLen = 0;
+      } else if (c == 0x0f) {
+        gl = 0; // LS0: GL := G0
+        runLen = 0;
+      } else if (c == 0x19) {
+        single = 2; // SS2
+      } else if (c == 0x1d) {
+        single = 3; // SS3
+      } else if (c == 0x1b) {
+        // ESC: locking shifts and set designations.
+        if (i >= n) break;
+        final e = b[i];
+        final locking = _locking[e];
+        if (locking != null) {
+          if (locking.$1 != null) gl = locking.$1!;
+          if (locking.$2 != null) gr = locking.$2!;
+          if (e == 0x7e) prevGr = false;
+          i += 1;
+        } else if (e == 0x24) {
+          // ESC $ ...
+          if (i + 1 < n && b[i + 1] >= 0x28 && b[i + 1] <= 0x2b) {
+            final tgt = b[i + 1] - 0x28;
+            if (i + 2 < n && b[i + 2] == 0x20) {
+              g[tgt] = 'blank2'; // two-byte DRCS
+            } else if (i + 2 < n && _charsets.containsKey(b[i + 2])) {
+              g[tgt] = _charsets[b[i + 2]]!;
+            }
+            i += 3;
+          } else {
+            if (i + 1 < n && _charsets.containsKey(b[i + 1])) {
+              g[0] = _charsets[b[i + 1]]!;
+            }
+            i += 2;
+          }
+        } else if (e >= 0x28 && e <= 0x2b) {
+          // ESC ( / ) / * / +
+          final tgt = e - 0x28;
+          if (i + 1 < n && b[i + 1] == 0x20) {
+            g[tgt] = 'blank'; // one-byte DRCS
+          } else if (i + 1 < n && _charsets.containsKey(b[i + 1])) {
+            g[tgt] = _charsets[b[i + 1]]!;
+          }
+          i += 2;
         } else {
-          i += 3;
+          i += 1; // unknown escape: skip one byte
         }
-        continue;
+        runLen = 0;
+      } else {
+        i += _c0Params[c] ?? 0;
       }
-      if (n1 == 0x28 || n1 == 0x29) {
-        // ESC ( X / ESC ) X — a designation, no text.
-        i += 3;
-        continue;
-      }
-      if (n1 == 0x7c) {
-        // ESC | — katakana row.
-        row = 5;
-        inG3 = false;
-        i += 2;
-        continue;
-      }
-      if (n1 == 0x7e) {
-        // ESC ~ — row-3 group.
-        row = 3;
-        inG3 = true;
-        g3Depth = 0;
-        g3Prev = false;
-        i += 2;
-        continue;
-      }
-      if (n1 == 0x7d) {
-        // ESC } — back to the hiragana row.
-        row = 4;
-        inG3 = false;
-        i += 2;
-        continue;
-      }
-      i += 2;
       continue;
     }
-    if (c == 0x0e) {
-      // SO — a GL-side shift: an alphanumeric run, or
-      // additional-character pairs when G1 is so designated.
-      // The GR row persists across SO/SI.
-      single = true;
-      gaijiRun = g1Gaiji;
-      boundary = true;
+    if (c >= 0x80 && c <= 0x9f) {
+      // C1 controls.
+      i += 1;
+      if (c == 0x9b) {
+        // CSI: skip to the final byte.
+        while (i < n && b[i] < 0x40) {
+          i += 1;
+        }
+        i += 1;
+        continue;
+      }
+      if (c == 0x95) {
+        // MACRO: skip to 0x4f.
+        while (i < n && b[i] != 0x4f) {
+          i += 1;
+        }
+        i += 1;
+        continue;
+      }
+      // MSZ (0x89) / NSZ (0x8a) are size controls only: they
+      // wrap alphanumeric spans but do not change the GR
+      // invocation — singles after the span are still
+      // alphanumeric until a locking shift.
+      var params = _c1Params[c] ?? 0;
+      if ((c == 0x90 || c == 0x92) && i < n && b[i] == 0x20) {
+        params = 2;
+      }
+      i += params;
+      continue;
+    }
+    // Graphic characters.
+    final area = single ?? (c >= 0xa1 ? gr : gl);
+    final viaSingle = single != null;
+    single = null;
+    final kind = g[area];
+    final first = c & 0x7f;
+    if (_twoByteKinds.contains(kind)) {
+      final second = i + 1 < n ? b[i + 1] & 0x7f : 0;
+      i += 2;
+      runLen = 0;
+      prevGr = false;
+      prevPair = second >= 0x21;
+      if (second < 0x21 || kind == 'blank2') continue;
+      out.write(_twoByte((first << 8) | second, kind));
+      if (g[gr] == 'alnum' && first == 0x25) {
+        // Dropped-shift compensation: a katakana-row pair
+        // ends an alphanumeric GR span.
+        gr = 2;
+      }
+      continue;
+    }
+    if (kind == 'blank') {
+      i += 1;
+      runLen = 0;
+      prevGr = false;
+      prevPair = false;
+      continue;
+    }
+    if (c == 0xa1 &&
+        prevPair &&
+        (kind == 'hiragana' || kind == 'katakana')) {
+      // The writer emits ！ as the GR byte 0xA1 without
+      // switching the GR set; right after a kanji pair the
+      // kana reading (ぁ/ァ) is never intended.
+      out.write('！');
+      prevGr = true;
+      prevPair = false;
       runLen = 0;
       i += 1;
       continue;
     }
-    if (c == 0x0f) {
-      // SI — run ends; the GR row still persists.
-      single = false;
-      gaijiRun = false;
-      boundary = true;
-      i += 1;
-      continue;
-    }
-    if (c == 0x8a && inG3) {
-      // NSZ — closes a size-wrapped row-3 group
-      // (ESC ~, MSZ, singles, NSZ).
-      inG3 = false;
-      row = 4;
-      i += 1;
-      continue;
-    }
-    if (boundary && !gaijiRun && (c == 0x7a || c == 0x7d)) {
-      // Attribute pairs at a segment boundary: a run of
-      // (0x7a|0x7d, xx) pairs terminated by SI / ESC / a GR
-      // byte / a space / the end of the text is not text. A
-      // run opened by SO that holds only such pairs is
-      // dropped whole.
-      var j = i;
-      while (j + 1 < b.length &&
-          (b[j] == 0x7a || b[j] == 0x7d) &&
-          b[j + 1] >= 0x21 &&
-          b[j + 1] <= 0x7e) {
-        j += 2;
-      }
-      if (j > i &&
-          (j >= b.length ||
-              b[j] == 0x0f ||
-              b[j] == 0x1b ||
-              b[j] >= 0xa1 ||
-              b[j] == 0x20)) {
-        if (j < b.length && b[j] == 0x0f) j += 1;
-        single = false;
-        i = j;
+    if (c <= 0x7e && area == gl && !viaSingle && kind == 'alnum') {
+      // Dropped-LS0 compensation: the writer often omits the
+      // shift back to the kanji set, so an alphanumeric GL
+      // run also ends where a kanji pair plainly resumes.
+      final isLetter = (c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a);
+      if (c >= 0x40 &&
+          !isLetter &&
+          i + 1 < n &&
+          b[i + 1] <= 0x3f &&
+          _validPair(c, b[i + 1])) {
+        gl = 0;
+        runLen = 0;
         continue;
       }
-      boundary = false;
-    }
-    if (c == 0x20) {
-      out.write('　');
-      g3Prev = false;
-      boundary = false;
+      if (c >= 0x21 &&
+          c <= 0x24 &&
+          runLen >= 1 &&
+          i + 3 < n &&
+          _validPair(c, b[i + 1]) &&
+          _validPair(b[i + 2], b[i + 3])) {
+        gl = 0;
+        runLen = 0;
+        continue;
+      }
+      out.write(_oneByte(first, kind));
+      runLen += 1;
+      prevGr = false;
+      prevPair = false;
       i += 1;
       continue;
     }
-    if (c >= 0x21 && c <= 0x7e) {
-      // GL range.
-      if (single && gaijiRun) {
-        // A pair from the ARIB additional character set.
-        if (i + 1 < b.length && b[i + 1] >= 0x21 && b[i + 1] <= 0x7e) {
-          out.write(_jisChar(c - 0x20, b[i + 1] - 0x20) ?? '?');
-          boundary = false;
-          i += 2;
-        } else {
-          i += 1;
-        }
-        continue;
-      }
-      if (single) {
-        // The encoder often omits SI: a non-letter byte >= 0x40
-        // followed by a byte <= 0x3f that forms a valid kanji
-        // pair means the run is over. A byte in 0x21-0x24 that
-        // starts two valid pairs in a row (e.g. ▽最新 after
-        // "ZIP!") also ends the run.
-        final runEnds = (c >= 0x40 &&
-                !(c >= 0x41 && c <= 0x5a) &&
-                !(c >= 0x61 && c <= 0x7a) &&
-                i + 1 < b.length &&
-                b[i + 1] <= 0x3f &&
-                _validPair(c, b[i + 1])) ||
-            (c >= 0x21 &&
-                c <= 0x24 &&
-                runLen >= 1 &&
-                i + 3 < b.length &&
-                _validPair(c, b[i + 1]) &&
-                _validPair(b[i + 2], b[i + 3]));
-        if (!runEnds) {
-          out.writeCharCode(0xff01 + c - 0x21);
-          boundary = false;
-          runLen += 1;
-          i += 1;
-          continue;
-        }
-        single = false;
-      }
-      if (i + 1 < b.length && b[i + 1] >= 0x21 && b[i + 1] <= 0x7e) {
-        out.write(_jisChar(c - 0x20, b[i + 1] - 0x20) ?? '?');
-        g3Prev = false;
-        boundary = false;
-        if (inG3 && g3Depth == 0 && c == 0x25) {
-          // A katakana-row pair outside parentheses: the
-          // writer is back to plain text, the group is over.
-          // Hiragana-row pairs (0x24) do not end the group.
-          inG3 = false;
-          row = 4;
-        }
-        i += 2;
-        continue;
-      }
-      g3Prev = false;
-      i += 1; // lone GL byte: part of the record trailer
-      continue;
-    }
-    if (c >= 0xa1) {
-      // GR single character.
-      boundary = false;
-      final punct = _special[c];
-      if (punct != null) {
-        single = false; // punctuation ends an alphanumeric run
-        gaijiRun = false;
-        out.write(punct);
-        g3Prev = false;
-      } else if (row == 3) {
-        if (inG3 && c == 0xad && !g3Prev) {
-          // A lone 0xAD right after a pair: the alphanumeric
-          // span is over (it was just "１分ＰＲ") and this byte
-          // is the hiragana い, not the row-3 dash.
-          inG3 = false;
-          row = 4;
-          out.write(_jisChar(4, c - 0xa0) ?? '?');
-        } else {
-          out.writeCharCode(c - 0xa0 + 0x20 + 0xfee0);
-          g3Prev = true;
-          if (inG3) {
-            if (c == 0xa8) {
-              g3Depth += 1; // （
-            } else if (c == 0xa9) {
-              // ）
-              g3Depth -= 1;
-              if (g3Depth <= 0) {
-                inG3 = false;
-                row = 4;
-              }
-            }
-          }
-        }
-      } else {
-        out.write(_jisChar(row, c - 0xa0) ?? '?');
-      }
+    if (c == 0xad &&
+        kind == 'alnum' &&
+        !prevGr &&
+        (area == gr || viaSingle)) {
+      // Lone AD right after a pair: the alphanumeric span was
+      // just a label (e.g. "１分ＰＲ") and this byte is the
+      // hiragana い, not the alphanumeric dash.
+      out.write('い');
+      gr = 2;
+      prevGr = false;
+      prevPair = false;
       i += 1;
       continue;
     }
-    i += 1; // other control bytes: skip
+    out.write(_oneByte(first, kind));
+    prevGr = c >= 0xa1;
+    prevPair = false;
+    runLen = 0;
+    i += 1;
   }
   var s = out.toString();
   // Trim the record trailer (a few non-text bytes at the end):
-  // lone ASCII junk right after a Japanese character, or a stray
-  // fullwidth letter/digit right after 。 or ？.
+  // lone ASCII junk right after a Japanese character, or a
+  // stray fullwidth letter/digit right after 。, ？ or ！.
   s = s.replaceAll(RegExp("(?<=[^\\x00-\\x7f])[!\"'0-9]{1,3}\$"), '');
   s = s.replaceAll(RegExp('(?<=[。？！])[！-～]{1,3}\$'), '');
   return s;
