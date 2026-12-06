@@ -1,19 +1,15 @@
 name: dev-build
 
 # 開発版 (テスト用) ビルド。
-# main への push と手動実行 (workflow_dispatch) で走り、成果物は Actions の
-# artifact に加えて、ローリングな prerelease (タグ dev) にも載せる。
-# iOS (macOS ランナー) は Actions の分数消費が 10 倍のため手動実行のみ。
-# push では Android / Windows だけを作り、prerelease の IPA 資産は
-# 直近の手動ビルドのものを保持する。
+# Actions の分数消費を抑えるため、手動実行 (workflow_dispatch) のみで走る
+# (push では走らない)。成果物は Actions の artifact に加えて、
+# ローリングな prerelease (タグ dev) にも載せる。
 # 利用者は Actions 画面を開かずに Releases の「開発版 (dev)」から取得できる。
 # 資産名は TorneMobileHomeBrew-dev.apk / TorneMobileHomeBrew-dev.ipa /
 # TorneMobileHomeBrew-dev-windows.zip で固定し、
 # リリースは作り直さず資産の差し替えで更新する (ダウンロード URL が変わらない)。
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -96,9 +92,6 @@ jobs:
 
   ios:
     name: iOS IPA (署名なし)
-    # macOS ランナーは分数消費が 10 倍のため、push では作らず
-    # 手動実行 (workflow_dispatch) のときだけ作る。
-    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     outputs:
       short: ${{ steps.ver.outputs.short }}
@@ -178,11 +171,6 @@ jobs:
   prerelease:
     name: ローリング prerelease (dev)
     needs: [android, ios, windows]
-    # iOS は push では skipped になるため、always() で起動し、
-    # 必須ジョブ (Android / Windows) の成功だけを条件にする。
-    if: >-
-      always() && needs.android.result == 'success'
-      && needs.windows.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - name: 成果物のダウンロード
@@ -235,11 +223,6 @@ jobs:
                 # 今回の dist に含まれるので通常の判定で保持される。)
                 case "${name}" in
                   TorneMobileHomeBrew-dev-linux.tar.gz|TorneMobileHomeBrew-dev-macos.zip)
-                    keep=1
-                    ;;
-                  TorneMobileHomeBrew-dev.ipa)
-                    # iOS は手動実行でのみ作るため、push ビルドの
-                    # 資産整理で直近の IPA を消さない。
                     keep=1
                     ;;
                 esac
