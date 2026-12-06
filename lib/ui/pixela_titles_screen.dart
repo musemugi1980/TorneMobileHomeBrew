@@ -1,7 +1,7 @@
 /// The PIXELA recordings list (design section 11): the
 /// 録画済み tab's body when a PIXELA tuner is selected.
-/// The detail page plays a recording back (section 13);
-/// deletion is unmeasured and unimplemented.
+/// The detail page plays a recording back (section 13)
+/// and deletes it (section 14).
 library;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -10,6 +10,7 @@ import 'package:material_ui/material_ui.dart';
 import '../app/providers.dart';
 import '../app/state.dart';
 import '../core/core.dart';
+import 'error_messages.dart';
 import 'format.dart';
 import 'playback_launcher.dart';
 import 'player_screen.dart';
@@ -137,9 +138,50 @@ class _PixelaRecordingDetailPageState
             const SizedBox(height: 8),
             const Text('再生には PIXELA 資格情報が必要です (設定画面からインポートできます)。'),
           ],
+          const SizedBox(height: 24),
+          Wrap(
+            spacing: 8,
+            children: [
+              OutlinedButton.icon(
+                onPressed: _deleting ? null : _delete,
+                icon: const Icon(Icons.delete_outline),
+                label: const Text('削除'),
+              ),
+            ],
+          ),
         ],
       ),
     );
+  }
+
+  bool _deleting = false;
+
+  Future<void> _delete() async {
+    if (_deleting) return;
+    final r = widget.recording;
+    final ok = await confirmDialog(
+      context,
+      title: '録画を削除',
+      message: '「${r.title}」を削除しますか？',
+    );
+    if (!ok) return;
+    setState(() => _deleting = true);
+    try {
+      await ref
+          .read(pixelaRecordingServiceProvider(widget.registration))
+          .deleteRecording(r.id);
+    } on NasneError catch (e) {
+      if (mounted) {
+        setState(() => _deleting = false);
+        showSnack(context, userMessageForError(e));
+      }
+      return;
+    }
+    ref.invalidate(pixelaRecordingsProvider(widget.registration));
+    if (mounted) {
+      showSnack(context, '録画を削除しました');
+      if (Navigator.of(context).canPop()) Navigator.of(context).pop();
+    }
   }
 
   Future<void> _play() async {

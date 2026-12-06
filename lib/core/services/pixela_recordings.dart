@@ -1,8 +1,8 @@
 /// PIXELA recorded titles (docs/pixela-support-design.md
 /// section 11): the recordings container of the tuner's
 /// ContentDirectory, listed over Browse without pairing.
-/// Display only in this phase — playback and deletion
-/// are unmeasured on this device family.
+/// Playback is section 13; deletion (DestroyObject,
+/// also without pairing) is section 14.
 library;
 
 import '../errors.dart';
@@ -63,10 +63,8 @@ class PixelaRecordingService {
     );
   }
 
-  /// Every recording in the tuner's recordings
-  /// container, newest first (by the reported recording
-  /// date; undated items keep their listed order last).
-  Future<List<PixelaRecording>> listRecordings() async {
+  /// The device's ContentDirectory control URL.
+  Future<Uri> _cdsUrl() async {
     final device = await discovery.describe(
         SoapPixelaRegistrationService.descriptionUrl(registration.host));
     final cdsUrl = device.controlUrl(_contentDirectoryServiceType);
@@ -74,6 +72,27 @@ class PixelaRecordingService {
       throw NasneError.parse('pixela:recordings',
           cause: 'ContentDirectory service not in the description');
     }
+    return cdsUrl;
+  }
+
+  /// Deletes one recording (design section 14): the
+  /// measured DestroyObject, which the device accepts
+  /// without pairing.
+  Future<void> deleteRecording(String id) async {
+    final cdsUrl = await _cdsUrl();
+    await _soap.call(
+      controlUrl: cdsUrl,
+      serviceType: _contentDirectoryServiceType,
+      action: 'DestroyObject',
+      args: {'ObjectID': id},
+    );
+  }
+
+  /// Every recording in the tuner's recordings
+  /// container, newest first (by the reported recording
+  /// date; undated items keep their listed order last).
+  Future<List<PixelaRecording>> listRecordings() async {
+    final cdsUrl = await _cdsUrl();
     var containerId = pixelaRecordingsFallbackContainerId;
     try {
       final root = await _browse(cdsUrl, '0', 'BrowseDirectChildren', 0);

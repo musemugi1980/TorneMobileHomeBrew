@@ -762,3 +762,27 @@ SB-TV06 と同じで、初回の失敗は一時的なもの
   受け取り、再生ボタンからプレイヤーを開く
   (ライブ詳細と同じ開始手順)。
 - 対象外: 録画の削除 (引き続き未実装)。
+
+## 14. 録画削除
+
+### 14.1 実測 (2026-12-06、実機 310W)
+
+- ContentDirectory の DestroyObject はペアリング
+  なしで効く。存在しない ID への呼び出しは
+  UPnPError「No such object」を返し、未実装の
+  アクション (Invalid Action) とは区別できた。
+- 実在の録画 (id 200000000001) を
+  DestroyObject で削除でき、録画一覧は 0 件に
+  戻った (tunerctl で確認)。
+
+### 14.2 設計
+
+- サービス: `PixelaRecordingService` に
+  `deleteRecording(id)` を追加する。
+  ContentDirectory の control URL 解決は一覧と
+  共通化し、DestroyObject に ObjectID を渡す。
+- 画面: 録画の詳細に削除ボタンを置く。確認
+  ダイアログ (予約削除と同じ作法) を出し、
+  成功したら一覧を再取得して詳細を閉じる。
+  失敗したらエラーメッセージを表示して
+  詳細に留まる。

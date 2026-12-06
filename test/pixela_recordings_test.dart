@@ -11,6 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:tmhb/app/providers.dart';
 import 'package:tmhb/app/state.dart';
 import 'package:tmhb/core/core.dart';
 import 'package:tmhb/ui/pixela_titles_screen.dart';
@@ -126,7 +127,41 @@ PixelaRecordingService _service() => PixelaRecordingService(
       ),
     );
 
+class _FakeRecordingService extends PixelaRecordingService {
+  _FakeRecordingService()
+      : super(registration: _registration, discovery: _Discovery());
+
+  final List<String> deleted = [];
+
+  @override
+  Future<void> deleteRecording(String id) async => deleted.add(id);
+}
+
 void main() {
+  test('deleteRecording sends DestroyObject with the id', () async {
+    String? seenBody;
+    final service = PixelaRecordingService(
+      registration: _registration,
+      discovery: _Discovery(),
+      soap: SoapTransport(
+        client: MockClient((req) async {
+          seenBody = req.body;
+          return http.Response.bytes(
+            utf8.encode('<?xml version="1.0"?>'
+                '<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">'
+                '<s:Body><u:DestroyObjectResponse xmlns:u="$_cds">'
+                '</u:DestroyObjectResponse></s:Body></s:Envelope>'),
+            200,
+            headers: {'content-type': 'text/xml; charset="utf-8'},
+          );
+        }),
+      ),
+    );
+    await service.deleteRecording('200000000001');
+    expect(seenBody, contains('DestroyObject'));
+    expect(seenBody, contains('<ObjectID>200000000001</ObjectID>'));
+  });
+
   test('lists recordings newest first with the measured fields', () async {
     final recordings = await _service().listRecordings();
     expect(recordings, hasLength(2));
@@ -197,6 +232,39 @@ void main() {
     expect(find.text('詳細の説明文'), findsOneWidget);
     // No atDRM resource on this recording: no play button.
     expect(find.text('再生'), findsNothing);
+  });
+
+  testWidgets('the detail deletes after confirmation', (tester) async {
+    final fake = _FakeRecordingService();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          pixelaRecordingServiceProvider(_registration)
+              .overrideWith((ref) => fake),
+        ],
+        child: const MaterialApp(
+          home: PixelaRecordingDetailPage(
+            registration: _registration,
+            recording: PixelaRecording(
+              id: '200000000001',
+              title: 'ニュース７',
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.tap(find.text('削除'));
+    await tester.pumpAndSettle();
+    expect(find.text('録画を削除'), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, '削除'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(fake.deleted, ['200000000001']);
+    expect(find.text('録画を削除しました'), findsOneWidget);
+    // The page is the test's root route, so the pop after a
+    // successful delete cannot happen here; the snack and
+    // the service call are the observable effects.
   });
 
   testWidgets('the detail offers playback with an atDRM resource',
