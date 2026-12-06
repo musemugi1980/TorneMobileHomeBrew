@@ -30,6 +30,7 @@ import 'epg_reserved.dart';
 import 'epg_reserved_style.dart';
 import 'epg_title_badges.dart';
 import 'epg_search_screen.dart';
+import 'pixela_epg_screen.dart';
 import 'error_messages.dart';
 import 'format.dart';
 import 'live_screen.dart';
@@ -553,17 +554,11 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
 
   @override
   Widget build(BuildContext context) {
-    // A selected PIXELA tuner has no programme guide
-    // (design section 8.4).
+    // A selected PIXELA tuner shows its own programme guide
+    // (design section 9).
     final device = ref.watch(selectedDeviceProvider);
     if (device is SelectedPixelaDevice) {
-      return Scaffold(
-        appBar: AppBar(title: const Text('番組表')),
-        body: UnsupportedDeviceView(
-          onWatchLive: () =>
-              ref.read(tabIndexProvider.notifier).select(AppTabs.live),
-        ),
-      );
+      return PixelaEpgScreen(registration: device.registration);
     }
     final reg = switch (device) {
       SelectedNasneDevice(:final registration) => registration,

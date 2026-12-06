@@ -731,6 +731,18 @@ final pixelaLiveChannelsProvider =
           ref.watch(pixelaLiveCatalogProvider(reg)).listLiveChannels(),
     );
 
+/// A PIXELA tuner's programme guide (design section 9): the
+/// per-TS EPG databases converted to the shared guide model.
+/// In-memory only; the screen's refresh action re-fetches.
+final pixelaEpgGuideProvider =
+    FutureProvider.autoDispose.family<EpgGuide, RegisteredPixela>(
+  (ref, reg) async {
+    final bands = await ref.watch(pixelaLiveChannelsProvider(reg).future);
+    final channels = [for (final band in bands) ...band.channels];
+    return ref.watch(pixelaEpgGuideServiceProvider(reg)).fetchGuide(channels);
+  },
+);
+
 /// Recorded-title counts (current / maximum).
 class TitleCounts {
   const TitleCounts(this.count, this.max);

@@ -161,6 +161,15 @@ final pixelaLiveCatalogProvider =
   ),
 );
 
+/// The PIXELA programme-guide service (design section 9).
+final pixelaEpgGuideServiceProvider =
+    Provider.family<PixelaEpgGuideService, RegisteredPixela>(
+  (ref, registration) => PixelaEpgGuideService(
+    registration: registration,
+    client: ref.watch(httpClientProvider),
+  ),
+);
+
 /// The PIXELA live playback engine for one registered tuner.
 final pixelaPlaybackEngineProvider =
     Provider.family<PixelaPlaybackEngine, RegisteredPixela>(
