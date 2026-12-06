@@ -191,6 +191,7 @@ TitleRes _parseRes(XmlElement el) {
     cleartextSize: int.tryParse(el.getAttribute('dlna:cleartextSize') ??
         el.getAttribute('cleartextSize') ??
         ''),
+    size: int.tryParse(el.getAttribute('size') ?? ''),
     quality: quality,
   );
 }

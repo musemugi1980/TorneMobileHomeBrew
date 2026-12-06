@@ -750,6 +750,14 @@ final pixelaSchedulesProvider = FutureProvider.autoDispose
   (ref, reg) => ref.watch(pixelaScheduleServiceProvider(reg)).listSchedules(),
 );
 
+/// The selected PIXELA tuner's recorded titles (design
+/// section 11).
+final pixelaRecordingsProvider = FutureProvider.autoDispose
+    .family<List<PixelaRecording>, RegisteredPixela>(
+  (ref, reg) =>
+      ref.watch(pixelaRecordingServiceProvider(reg)).listRecordings(),
+);
+
 /// Recorded-title counts (current / maximum).
 class TitleCounts {
   const TitleCounts(this.count, this.max);

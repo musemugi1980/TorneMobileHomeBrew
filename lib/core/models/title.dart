@@ -18,6 +18,7 @@ class TitleRes {
     this.dtcpPort,
     this.duration,
     this.cleartextSize,
+    this.size,
     this.quality,
   });
 
@@ -34,6 +35,10 @@ class TitleRes {
 
   /// `dlna:cleartextSize` attribute (bytes, pre-encryption size).
   final int? cleartextSize;
+
+  /// The plain `size` attribute (bytes), when the device
+  /// reports one (PIXELA recordings do; design section 11).
+  final int? size;
 
   /// The `quality` query value of the res URL (dr / mobile / ...).
   final String? quality;
