@@ -64,6 +64,8 @@ class AtdrmProxy {
     DiagLog diag = const DiagLog.none(),
   }) async {
     final socket = await Socket.connect(host, port, timeout: timeout);
+    diag(DiagCategory.network,
+        'atdrm proxy: GET /$requestTarget');
     final nonce = session.clientId;
     socket.add(utf8.encode('GET /$requestTarget HTTP/1.1\r\n'
         'Host: $host\r\n'
@@ -140,8 +142,23 @@ class AtdrmProxy {
       if (decryptor == null) {
         if (bodyBuf.length < 188) return;
         final all = bodyBuf.takeBytes();
-        final info = parseAtdrmHeader(all.sublist(0, 188), requestTarget,
-            session.p, nonce);
+        final AtdrmHeaderInfo info;
+        try {
+          info = parseAtdrmHeader(all.sublist(0, 188), requestTarget,
+              session.p, nonce);
+        } on AtdrmException catch (e) {
+          // The header's first 12 bytes travel unencrypted
+          // by design; logging them (a stage/code-level
+          // discriminator, no stream content) tells a
+          // different body shape from a key mismatch —
+          // the key only covers bytes 12 and on, so a
+          // failure at byte 0 is structural (design
+          // section 12).
+          diag(DiagCategory.playback,
+              'atdrm proxy: header rejected ($e), first bytes '
+              '${atdrmBytesToHex(all.sublist(0, 12))}');
+          rethrow;
+        }
         decryptor = AtdrmStreamDecryptor.fromHeader(info, nonce);
         diag(DiagCategory.playback,
             'atdrm proxy: header ok, rotation period ${info.period}');
