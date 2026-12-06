@@ -249,8 +249,8 @@ class PixelaEpgDatabase {
       if (titleLen + descLen > 0 &&
           textStart + titleLen + descLen <= segEnd) {
         titleBytes = plain.sublist(textStart, textStart + titleLen);
-        descBytes = plain.sublist(
-            textStart + titleLen, textStart + titleLen + descLen);
+        descBytes = _joinDescItems(plain.sublist(
+            textStart + titleLen, textStart + titleLen + descLen));
       } else {
         // Unmeasured shape: fall back to the text up to the
         // first 0xff, split at the ESC $ ; separator.
@@ -263,7 +263,7 @@ class PixelaEpgDatabase {
         }
         final parts = _splitAtSeparator(plain.sublist(textStart, textEnd));
         titleBytes = parts.$1;
-        descBytes = parts.$2;
+        descBytes = _joinDescItems(parts.$2);
       }
       // Raw decoded text: display normalisation is the guide
       // builder's job, so this layer stays equivalent to the
@@ -337,34 +337,65 @@ class PixelaEpgDatabase {
 
   /// The fallback title/description split for records whose
   /// length bytes do not fit (unmeasured shape): split at the
-  /// first ESC $ ; separator, then strip the description
-  /// side's leading SI bytes and (0x7a, xx) / (0x7d, xx)
-  /// attribute pairs. An SO byte is left in place: it opens
-  /// the alphanumeric run the description starts with, and
-  /// the decoder needs it. Mirrors the reference decoder.
+  /// first ESC $ ; separator. Mirrors the reference decoder.
   static (List<int>, List<int>) _splitAtSeparator(List<int> text) {
-    var at = -1;
     for (var i = 0; i + 2 < text.length; i++) {
       if (text[i] == 0x1b && text[i + 1] == 0x24 && text[i + 2] == 0x3b) {
-        at = i;
-        break;
+        return (text.sublist(0, i), text.sublist(i + 3));
       }
     }
-    if (at < 0) return (text, const []);
-    var rest = text.sublist(at + 3);
-    while (rest.isNotEmpty) {
-      if (rest[0] == 0x0f) {
-        rest = rest.sublist(1);
-      } else if (rest.length >= 2 &&
-          (rest[0] == 0x7a || rest[0] == 0x7d) &&
-          rest[1] >= 0x21 &&
-          rest[1] <= 0x7e) {
-        rest = rest.sublist(2);
+    return (text, const []);
+  }
+
+  /// The description is a sequence of items separated by
+  /// ESC $ ; bytes; each item's non-text head is stripped
+  /// (see [_stripItemHead]) and the items are joined without
+  /// the separators. Applies to the description side of both
+  /// the length split and the fallback split, as in the
+  /// reference decoder.
+  static List<int> _joinDescItems(List<int> desc) {
+    final out = <int>[];
+    var start = 0;
+    var i = 0;
+    while (i + 2 < desc.length) {
+      if (desc[i] == 0x1b && desc[i + 1] == 0x24 && desc[i + 2] == 0x3b) {
+        out.addAll(_stripItemHead(desc.sublist(start, i)));
+        i += 3;
+        start = i;
       } else {
-        break;
+        i += 1;
       }
     }
-    return (text.sublist(0, at), rest);
+    out.addAll(_stripItemHead(desc.sublist(start)));
+    return out;
+  }
+
+  /// Strips one description item's non-text head, if it has
+  /// one. Item heads look like: SI/SO bytes, one attribute
+  /// pair (first byte 0x75-0x7e — the same pair, (75 40),
+  /// heads most items), an optional set designation, and
+  /// SI/SO bytes again. A head without the attribute pair is
+  /// left untouched. Mirrors the reference decoder.
+  static List<int> _stripItemHead(List<int> part) {
+    var i = 0;
+    while (i < part.length && (part[i] == 0x0e || part[i] == 0x0f)) {
+      i += 1;
+    }
+    if (!(i + 1 < part.length &&
+        part[i] >= 0x75 &&
+        part[i] <= 0x7e &&
+        part[i + 1] >= 0x21 &&
+        part[i + 1] <= 0x7e)) {
+      return part;
+    }
+    i += 2;
+    while (i + 2 < part.length && part[i] == 0x1b && part[i + 1] == 0x24) {
+      i += (part[i + 2] >= 0x28 && part[i + 2] <= 0x2b) ? 4 : 3;
+    }
+    while (i < part.length && (part[i] == 0x0e || part[i] == 0x0f)) {
+      i += 1;
+    }
+    return part.sublist(i);
   }
 
   static int _indexOfMarker(Uint8List plain, int byte, int from) {
