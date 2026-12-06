@@ -112,6 +112,21 @@ LiveChannel liveChannelFromDidl(DidlItem item) {
     return null;
   }
 
+  // PIXELA items carry the identity as at: elements instead of
+  // the id query (measured on the SB-TV06-WRIP:
+  // at:networkID / at:transportStreamID / at:serviceID, hex
+  // with a 0x prefix).
+  int? atProp(String key) {
+    final raw = item.properties[key];
+    if (raw == null) return null;
+    final text = raw.trim();
+    return int.tryParse(
+        text.startsWith('0x') || text.startsWith('0X')
+            ? text.substring(2)
+            : text,
+        radix: 16);
+  }
+
   DateTime? timeProp(String key) {
     final raw = item.properties[key];
     return raw == null ? null : DateTime.tryParse(raw.trim());
@@ -120,9 +135,9 @@ LiveChannel liveChannelFromDidl(DidlItem item) {
   return LiveChannel(
     id: item.id,
     bandId: item.parentId,
-    networkId: hexParam('nid'),
-    transportStreamId: hexParam('tsid'),
-    serviceId: hexParam('svid'),
+    networkId: hexParam('nid') ?? atProp('at:networkID'),
+    transportStreamId: hexParam('tsid') ?? atProp('at:transportStreamID'),
+    serviceId: hexParam('svid') ?? atProp('at:serviceID'),
     channelName: item.channelName,
     channelNr: item.channelNr,
     genre: item.properties['upnp:genre'],
