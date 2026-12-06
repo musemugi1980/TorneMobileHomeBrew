@@ -45,6 +45,7 @@ void main() {
             'dur': r.durationSec,
             'title': norm(r.title),
             'desc': norm(r.description),
+            'genre': r.genreSlots.join(','),
           },
       ];
       final want = [
@@ -56,6 +57,7 @@ void main() {
             'dur': g['dur'],
             'title': norm(g['title'] as String),
             'desc': norm(g['desc'] as String),
+            'genre': ((g['genre'] as List?) ?? const []).join(','),
           },
       ];
       int cmp(Map<String, Object?> a, Map<String, Object?> b) {
@@ -94,7 +96,7 @@ void main() {
 
       bool recordMatches(
           Map<String, Object?> a, Map<String, Object?> b) {
-        for (final k in ['svc', 'ev', 'start', 'dur']) {
+        for (final k in ['svc', 'ev', 'start', 'dur', 'genre']) {
           if (a[k] != b[k]) return false;
         }
         return textMatches(a['title'] as String, b['title'] as String) &&
@@ -124,6 +126,33 @@ void main() {
       final wall = base.add(const Duration(hours: 9));
       expect([wall.month, wall.day, wall.hour, wall.minute],
           [12, 5, 17, 4]);
+    });
+  });
+
+  group('PixelaEpgDatabase on the commercial-station capture', () {
+    // A second real capture (2026-12-06, the 日テレ TS,
+    // network 0x7fe2): commercial records carry the extended
+    // header, the additional-character designations and the
+    // size-wrapped row-3 groups the NHK capture barely uses.
+    // The pinned event is the one verified against the
+    // official app: the title ends at 「４０代の夢」, the
+    // kana after the [字] mark are katakana, and the rest of
+    // the text is the description.
+    final body =
+        File('test/fixtures/pixela_epg_tb_7fe2.bin').readAsBytesSync();
+
+    test('the verified event decodes as the official app shows it', () {
+      final db = PixelaEpgDatabase.parse(body, transportStreamId: 0x7fe2);
+      final rec = db.records.singleWhere(
+          (r) => r.serviceId == 0x0410 && r.eventId == 0x2d76);
+      expect(rec.title,
+          'メシドラ🈑山崎育三郎とラーメン爆食スタンプラリーの旅‼人生変えた挫折と４０代の夢');
+      expect(
+          rec.description,
+          '山崎育三郎が大好物ラーメンを求めてグルメ旅'
+          '豚骨醤油＆ポルチーニ塩ラーメンに驚愕'
+          '山田孝之との共演で決意した人生の転機＆１９歳で挑んだ運命のオーディション秘話');
+      expect(rec.durationSec, 4500);
     });
   });
 

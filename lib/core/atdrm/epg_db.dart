@@ -7,7 +7,7 @@
 /// i-16 of the file; the first 16 bytes are the seed) — not
 /// encryption, not compression. After dechaining: magic
 /// `aaaaaaaa`, a TS index of 12-byte records, separator
-/// `bbbbbbbb`, per-service index tables of 14-byte records,
+/// `bbbbbbbb`, per-service index tables of 12-byte records,
 /// then a detail section after the `cccccccc` marker holding
 /// one variable-length record per event. All u32 timestamps
 /// are JST wall-clock seconds stored as a naive epoch.
@@ -30,6 +30,7 @@ class PixelaEpgRecord {
     required this.durationSec,
     required this.title,
     required this.description,
+    this.genreSlots = const [],
   });
 
   final int serviceId;
@@ -43,6 +44,21 @@ class PixelaEpgRecord {
 
   /// Empty when the record carries no description.
   final String description;
+
+  /// The ARIB genre slots (g1, g2, g3) from the record
+  /// trailer; each slot is (level-1 << 4) | level-2 and 0xff
+  /// marks an empty slot. Empty when the record has no
+  /// readable trailer. The last slot is the primary genre —
+  /// the one the device's DIDL exposes as its genreCode.
+  final List<int> genreSlots;
+
+  /// The primary genre slot (g3), or null when no genre is
+  /// recorded.
+  int? get primaryGenre {
+    if (genreSlots.length < 3) return null;
+    final g = genreSlots[2];
+    return g == 0xff ? null : g;
+  }
 
   DateTime get end => start.add(Duration(seconds: durationSec));
 }
@@ -135,8 +151,10 @@ class PixelaEpgDatabase {
     // the text). There is no length field to walk by, so the
     // parse scans for plausible headers and bounds each full
     // record by the next candidate header, as the reference
-    // decoder does; a full record's text runs from 9 bytes
-    // after the last 'jpn\0' in its bounds to the first 0xff.
+    // decoder does; a full record's text follows the last
+    // 'jpn\0' in its bounds (see the extraction below), and
+    // the 2 bytes right before it carry the title/description
+    // lengths the text is split by.
     // Plausibility window around the index base time (the
     // measured guide spans the update day and ~8 days ahead).
     final baseSec =
@@ -191,9 +209,11 @@ class PixelaEpgDatabase {
         continue;
       }
       final segEnd = n + 1 < offsets.length ? offsets[n + 1] : plain.length;
-      // Text starts 9 bytes after the last 'jpn\0' within the
-      // record's bounds (jpn\0 itself, 3 zero bytes and 2
-      // unidentified bytes precede it).
+      // The text follows the last 'jpn\0' within the record's
+      // bounds: jpn\0 itself, 3 zero bytes and 2 length bytes
+      // precede it in the plain form; records with the
+      // extended header (40 03, then 01 00 00 00 00 00 00 00)
+      // carry 10 more bytes before the same 2 length bytes.
       var jpn = -1;
       for (var j = segEnd - 4; j >= i; j--) {
         if (plain[j] == 0x6a &&
@@ -205,15 +225,46 @@ class PixelaEpgDatabase {
         }
       }
       if (jpn < 0 || jpn + 9 > segEnd) continue;
-      var textEnd = segEnd;
-      for (var j = jpn + 9; j < segEnd; j++) {
-        if (plain[j] == 0xff) {
-          textEnd = j;
-          break;
-        }
+      var textStart = jpn + 9;
+      if (jpn + 19 <= segEnd &&
+          plain[jpn + 7] == 0x40 &&
+          plain[jpn + 8] == 0x03 &&
+          plain[jpn + 9] == 0x01 &&
+          plain[jpn + 10] == 0x00 &&
+          plain[jpn + 11] == 0x00 &&
+          plain[jpn + 12] == 0x00 &&
+          plain[jpn + 13] == 0x00 &&
+          plain[jpn + 14] == 0x00 &&
+          plain[jpn + 15] == 0x00 &&
+          plain[jpn + 16] == 0x00) {
+        textStart = jpn + 19;
       }
-      final parts =
-          splitPixelaEpgText(plain.sublist(jpn + 9, textEnd));
+      // The 2 bytes right before the text are the title and
+      // description lengths in bytes (their sum is the text
+      // length on every measured record).
+      final titleLen = plain[textStart - 2];
+      final descLen = plain[textStart - 1];
+      final List<int> titleBytes;
+      final List<int> descBytes;
+      if (titleLen + descLen > 0 &&
+          textStart + titleLen + descLen <= segEnd) {
+        titleBytes = plain.sublist(textStart, textStart + titleLen);
+        descBytes = plain.sublist(
+            textStart + titleLen, textStart + titleLen + descLen);
+      } else {
+        // Unmeasured shape: fall back to the text up to the
+        // first 0xff, split at the ESC $ ; separator.
+        var textEnd = segEnd;
+        for (var j = textStart; j < segEnd; j++) {
+          if (plain[j] == 0xff) {
+            textEnd = j;
+            break;
+          }
+        }
+        final parts = _splitAtSeparator(plain.sublist(textStart, textEnd));
+        titleBytes = parts.$1;
+        descBytes = parts.$2;
+      }
       // Raw decoded text: display normalisation is the guide
       // builder's job, so this layer stays equivalent to the
       // reference decoder (the fixture test pins that).
@@ -222,8 +273,9 @@ class PixelaEpgDatabase {
         eventId: c.ev,
         start: _instant(c.start),
         durationSec: c.dur,
-        title: decodePixelaEpgText(parts.title),
-        description: decodePixelaEpgText(parts.description),
+        title: decodePixelaEpgText(titleBytes),
+        description: decodePixelaEpgText(descBytes),
+        genreSlots: _genreAt(plain, i, segEnd),
       );
     }
     final records = [...full.values];
@@ -238,6 +290,7 @@ class PixelaEpgDatabase {
         durationSec: s.dur,
         title: partner?.title ?? '',
         description: partner?.description ?? '',
+        genreSlots: partner?.genreSlots ?? const [],
       ));
     }
     records.sort((a, b) {
@@ -248,6 +301,70 @@ class PixelaEpgDatabase {
       indexBaseTime: base == null ? null : _instant(base),
       records: records,
     );
+  }
+
+  /// The genre slots of the full record at [from]: the record
+  /// trailer is a 7-byte field right before the closing
+  /// `01 02 01 00` that follows the text's 0xff padding — the
+  /// ARIB genre slots as a little-endian u24 (g3, g2, g1),
+  /// 0xff-filled. Returns (g1, g2, g3), or an empty list when
+  /// the trailer does not have the measured shape. Mirrors
+  /// the reference decoder's extraction.
+  static List<int> _genreAt(Uint8List plain, int from, int to) {
+    var run = -1;
+    for (var j = from; j + 2 < to && j + 2 < plain.length; j++) {
+      if (plain[j] == 0xff && plain[j + 1] == 0xff && plain[j + 2] == 0xff) {
+        run = j;
+        break;
+      }
+    }
+    if (run < 0) return const [];
+    var pad = 0;
+    while (run + pad < plain.length && plain[run + pad] == 0xff) {
+      pad++;
+    }
+    if (pad < 3) return const [];
+    final end = run + pad;
+    if (end + 4 > plain.length || end - 7 < 0) return const [];
+    if (plain[end] != 0x01 ||
+        plain[end + 1] != 0x02 ||
+        plain[end + 2] != 0x01 ||
+        plain[end + 3] != 0x00) {
+      return const [];
+    }
+    return [plain[end - 5], plain[end - 6], plain[end - 7]];
+  }
+
+  /// The fallback title/description split for records whose
+  /// length bytes do not fit (unmeasured shape): split at the
+  /// first ESC $ ; separator, then strip the description
+  /// side's leading SI bytes and (0x7a, xx) / (0x7d, xx)
+  /// attribute pairs. An SO byte is left in place: it opens
+  /// the alphanumeric run the description starts with, and
+  /// the decoder needs it. Mirrors the reference decoder.
+  static (List<int>, List<int>) _splitAtSeparator(List<int> text) {
+    var at = -1;
+    for (var i = 0; i + 2 < text.length; i++) {
+      if (text[i] == 0x1b && text[i + 1] == 0x24 && text[i + 2] == 0x3b) {
+        at = i;
+        break;
+      }
+    }
+    if (at < 0) return (text, const []);
+    var rest = text.sublist(at + 3);
+    while (rest.isNotEmpty) {
+      if (rest[0] == 0x0f) {
+        rest = rest.sublist(1);
+      } else if (rest.length >= 2 &&
+          (rest[0] == 0x7a || rest[0] == 0x7d) &&
+          rest[1] >= 0x21 &&
+          rest[1] <= 0x7e) {
+        rest = rest.sublist(2);
+      } else {
+        break;
+      }
+    }
+    return (text.sublist(0, at), rest);
   }
 
   static int _indexOfMarker(Uint8List plain, int byte, int from) {
