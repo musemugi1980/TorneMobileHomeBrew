@@ -6,7 +6,7 @@
 /// envelope, so the model is separate.
 ///
 /// Playback runs off the item's resources (section 13);
-/// deletion is unmeasured and unimplemented.
+/// deletion is DestroyObject (section 14).
 library;
 
 import 'didl.dart';
