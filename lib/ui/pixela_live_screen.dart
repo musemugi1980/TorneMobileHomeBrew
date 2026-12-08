@@ -72,7 +72,10 @@ class _PixelaLiveBodyState extends ConsumerState<PixelaLiveBody> {
     return asyncSection(bands, (list) {
       final channels = [for (final band in list) ...band.channels];
       if (channels.isEmpty) {
-        return const Center(child: Text('視聴可能なチャンネルがありません'));
+        return EmptyView(
+          message: '視聴可能なチャンネルがありません',
+          onReload: () => ref.invalidate(pixelaLiveChannelsProvider(reg)),
+        );
       }
       final tabBands = [
         for (final band in list)

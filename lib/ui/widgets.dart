@@ -53,6 +53,41 @@ class ErrorView extends StatelessWidget {
   }
 }
 
+/// Empty-state display with an optional reload action. A list
+/// that fetched successfully but came back empty can be a
+/// stale snapshot (e.g. taken before a channel scan), so the
+/// reload sits where the emptiness is visible, not only in
+/// the app bar.
+class EmptyView extends StatelessWidget {
+  const EmptyView({super.key, required this.message, this.onReload});
+
+  final String message;
+  final VoidCallback? onReload;
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(message, textAlign: TextAlign.center),
+            if (onReload != null) ...[
+              const SizedBox(height: 12),
+              FilledButton.tonalIcon(
+                onPressed: onReload,
+                icon: const Icon(Icons.refresh),
+                label: const Text('再読み込み'),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 /// A titled card used to group one home-screen section.
 class SectionCard extends StatelessWidget {
   const SectionCard({
