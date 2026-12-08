@@ -795,3 +795,32 @@ SB-TV06 と同じで、初回の失敗は一時的なもの
   成功したら一覧を再取得して詳細を閉じる。
   失敗したらエラーメッセージを表示して
   詳細に留まる。
+
+## 15. 登録なし機種 (FMV-NTV1)
+
+### 15.1 実測 (2026-12-08、実機 FMV-NTV1 / PIX-DT274-FW0)
+
+- SCPD (42 アクション) に X_RegistClientID /
+  X_VerifyClientID / X_DeleteClientID が無い。
+  X_RegistClientID を送ると UPnPError 401
+  (Invalid Action) で fault する。
+- 公式クライアント (StationTV for
+  ネットワークテレビチューナー) は登録系の
+  呼び出しを持たず、ペアリングラウンド
+  (X_RequestPairing → X_AuthenticatePairing)
+  だけで視聴する。実機はラウンド単独を受け付ける。
+- ControlInfo 系アクション (X_SetControlInfo 等)
+  はペアリングと無関係で、本対応では使わない。
+
+### 15.2 設計
+
+- fullPairing: X_RegistClientID が UPnP 401
+  (Invalid Action) で fault したら登録なし機種と
+  みなし、X_VerifyClientID を飛ばしてラウンドへ
+  進む。登録していないので、失敗時の
+  X_DeleteClientID 後始末もしない。その他の
+  fault は従来どおりエラーにする。
+- state: X_VerifyClientID が 401 で fault したら、
+  セッションがあればペアリング済みとみなす。
+  この機種では登録の確認手段がなく、成否は
+  視聴時の回復ラダーが決める。
