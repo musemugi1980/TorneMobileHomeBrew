@@ -149,7 +149,10 @@ class _LiveList extends ConsumerWidget {
       );
       final channels = [for (final band in visibleBands) ...band.channels];
       if (channels.isEmpty) {
-        return const Center(child: Text('視聴可能なチャンネルがありません'));
+        return EmptyView(
+          message: '視聴可能なチャンネルがありません',
+          onReload: () => ref.invalidate(liveChannelsProvider(reg)),
+        );
       }
       // One tab per band that actually offers a channel; the
       // selected band survives refreshes by container id and

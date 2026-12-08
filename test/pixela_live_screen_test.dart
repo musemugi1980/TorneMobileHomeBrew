@@ -116,4 +116,50 @@ void main() {
       findsOneWidget,
     );
   });
+
+  testWidgets('an empty fetch offers a reload that refetches',
+      (tester) async {
+    var calls = 0;
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          registrationStoreProvider.overrideWithValue(
+            InMemoryRegistrationStore(const []),
+          ),
+          pixelaRegistrationStoreProvider.overrideWithValue(
+            InMemoryPixelaRegistrationStore(const [_pixela]),
+          ),
+          pixelaLiveChannelsProvider.overrideWith((ref, r) async {
+            calls++;
+            return calls == 1
+                ? const [
+                    LiveBand(
+                      containerId: '10',
+                      title: '地上デジタル',
+                      channels: [],
+                    ),
+                  ]
+                : _bands;
+          }),
+          keyValueStoreProvider.overrideWithValue(InMemoryKeyValueStore()),
+        ],
+        child: const MaterialApp(home: LiveScreen()),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump();
+    expect(find.text('視聴可能なチャンネルがありません'), findsOneWidget);
+    expect(find.text('再読み込み'), findsOneWidget);
+
+    await tester.tap(find.text('再読み込み'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump();
+    expect(find.text('テスト局'), findsOneWidget);
+    expect(calls, greaterThan(1));
+  });
 }
