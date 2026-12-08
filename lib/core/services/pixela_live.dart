@@ -11,6 +11,8 @@ import 'dart:async';
 
 import '../atdrm/atdrm_key_store.dart';
 import '../atdrm/atdrm_proxy.dart';
+import '../atdrm/atdrm_stream.dart';
+import '../atdrm/mutual_auth.dart';
 import '../atdrm/pairing.dart';
 import '../atdrm/tuner_control.dart';
 import '../diagnostics.dart';
@@ -33,12 +35,24 @@ const String pixelaTerrestrialContainerId = '10';
 
 /// Opens a decrypted loopback stream for one viewing. The
 /// engine's seam for tests; the default is [AtdrmProxy.connect].
-typedef PixelaStreamConnector = Future<PlaybackSession> Function({
+typedef PixelaStreamConnector = Future<PixelaStreamSession> Function({
   required String host,
   required int port,
   required String requestTarget,
   required PairingSession session,
 });
+
+/// One opened stream: the playback session the player
+/// consumes, plus the validated stream header the
+/// keep-alive seeds from (design section 17). A connector
+/// that cannot report the header (test fakes) leaves it
+/// null; no keep-alive runs for that stream then.
+class PixelaStreamSession {
+  const PixelaStreamSession({required this.playback, this.headerInfo});
+
+  final PlaybackSession playback;
+  final AtdrmHeaderInfo? headerInfo;
+}
 
 /// The ContentDirectory Browse the catalog walks.
 class PixelaLiveCatalog implements LiveCatalogService {
@@ -147,18 +161,24 @@ class PixelaPlaybackEngine implements PlaybackEngine {
     PixelaStreamConnector? streamConnector,
     this.lockPollInterval = const Duration(seconds: 1),
     this.lockPollAttempts = 10,
+    this.keepaliveInterval = const Duration(seconds: 20),
     this.diag = const DiagLog.none(),
   })  : _tuner = tunerControl ?? PixelaTunerControl(),
         _connect = streamConnector ??
             (({required host, required port, required requestTarget,
-                    required session}) async =>
-                _ProxySession(await AtdrmProxy.connect(
+                    required session}) async {
+                final proxy = await AtdrmProxy.connect(
                   host: host,
                   port: port,
                   requestTarget: requestTarget,
                   session: session,
                   diag: diag,
-                )));
+                );
+                return PixelaStreamSession(
+                  playback: _ProxySession(proxy),
+                  headerInfo: proxy.headerInfo,
+                );
+              });
 
   final RegisteredPixela registration;
   final DiscoveryService discovery;
@@ -167,6 +187,10 @@ class PixelaPlaybackEngine implements PlaybackEngine {
   final PairingSessionStore sessionStore;
   final Duration lockPollInterval;
   final int lockPollAttempts;
+
+  /// The X_ExchangeInfo cadence while a stream runs
+  /// (design section 17; 20 s as measured).
+  final Duration keepaliveInterval;
 
   /// Diagnostics sink (stage transitions, codes, byte counts
   /// and durations only — the diagnostics hard rule).
@@ -275,15 +299,15 @@ class PixelaPlaybackEngine implements PlaybackEngine {
         '&resolution=${setting.resolution}'
         '&videoBitrate=${setting.videoBitrate}'
         '&dualMono=LL&deliverymode=inside';
-    final playback = await _connect(
+    final stream = await _connect(
       host: resUri.host,
       port: resUri.port,
       requestTarget: target,
       session: session,
     );
     diag(DiagCategory.playback,
-        'pixela recording: stream open at ${playback.mediaUri}');
-    return playback;
+        'pixela recording: stream open at ${stream.playback.mediaUri}');
+    return _withKeepalive(stream, session, controlUrl);
   }
 
   Future<PlaybackSession> _open(
@@ -343,15 +367,36 @@ class PixelaPlaybackEngine implements PlaybackEngine {
         '&resolution=${setting.resolution}'
         '&videoBitrate=${setting.videoBitrate}'
         '&dualMono=LL&deliverymode=inside';
-    final playback = await _connect(
+    final stream = await _connect(
       host: resUri.host,
       port: resUri.port,
       requestTarget: target,
       session: session,
     );
     diag(DiagCategory.playback,
-        'pixela live: stream open at ${playback.mediaUri}');
-    return playback;
+        'pixela live: stream open at ${stream.playback.mediaUri}');
+    return _withKeepalive(stream, session, controlUrl);
+  }
+
+  /// Wraps an opened stream with the X_ExchangeInfo
+  /// keep-alive (design section 17): the device discards
+  /// a stream session with no mutual authentication after
+  /// about 60 seconds, so the exchanges run for as long
+  /// as the playback session lives. Without a reported
+  /// header there is nothing to seed the exchanges from
+  /// and the session is returned as-is.
+  PlaybackSession _withKeepalive(PixelaStreamSession stream,
+      PairingSession session, Uri controlUrl) {
+    final info = stream.headerInfo;
+    if (info == null) return stream.playback;
+    final keepalive = AtdrmKeepalive(
+      auth: AtdrmMutualAuth(p: session.p, header: info),
+      exchange: (clientInfo) => _tuner.exchangeInfo(controlUrl, clientInfo),
+      interval: keepaliveInterval,
+      diag: diag,
+    )..start();
+    diag(DiagCategory.playback, 'pixela keepalive: started');
+    return _KeepaliveSession(stream.playback, keepalive);
   }
 }
 
@@ -369,5 +414,27 @@ class _ProxySession implements PlaybackSession {
     if (_stopped) return;
     _stopped = true;
     await _proxy.stop();
+  }
+}
+
+/// A playback session with its stream keep-alive
+/// (design section 17): stopping the session stops the
+/// exchanges first, then the stream itself.
+class _KeepaliveSession implements PlaybackSession {
+  _KeepaliveSession(this._inner, this._keepalive);
+
+  final PlaybackSession _inner;
+  final AtdrmKeepalive _keepalive;
+  bool _stopped = false;
+
+  @override
+  Uri get mediaUri => _inner.mediaUri;
+
+  @override
+  Future<void> stop() async {
+    if (_stopped) return;
+    _stopped = true;
+    await _keepalive.stop();
+    await _inner.stop();
   }
 }

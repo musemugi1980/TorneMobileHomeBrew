@@ -82,6 +82,17 @@ class _Device {
   /// answers — the real device does this right after tuning.
   int ofdmFaultsLeft = 0;
 
+  /// Mutual-auth state for X_ExchangeInfo (design section
+  /// 17). The keepalive test reports a stream header built
+  /// from these values through its fake connector.
+  final streamBaseKey =
+      Uint8List.fromList(List.generate(16, (i) => 0x50 + i));
+  final streamCounterSeed = 0x0BADBEEF;
+  int? _exchangeCtr;
+  Uint8List? _exchangeX;
+  int exchangeCount = 0;
+  final exchangeInfos = <String>[];
+
   String _respond(List<int> rClient, List<int> plainData) {
     final rDev = _rand(16);
     final iv = _rand(16);
@@ -152,6 +163,32 @@ class _Device {
       } on StateError {
         return http.Response('rejected', 500);
       }
+    }
+    if (body.contains('X_ExchangeInfo')) {
+      final info = arg('ClientInformation');
+      exchangeInfos.add(info);
+      exchangeCount++;
+      _exchangeX ??= streamBaseKey;
+      _exchangeCtr =
+          ((_exchangeCtr ?? streamCounterSeed) + 1) & 0xFFFFFFFF;
+      final req = atdrmHexToBytes(info);
+      final rm = req.sublist(16, 32);
+      final be = ByteData(4)..setUint32(0, _exchangeCtr!, Endian.big);
+      final beBytes = be.buffer.asUint8List();
+      final expectD = md5Bytes([...beBytes, ..._exchangeX!, ...p!]);
+      final rdev = _rand(16);
+      // A client D that does not verify earns a zero
+      // digest back, so the engine-side acceptance fails
+      // and the same information comes again next tick.
+      final ok = req.sublist(0, 16).join(',') == expectD.join(',');
+      final ddev = ok
+          ? md5Bytes([...beBytes, ...rm, ...p!])
+          : Uint8List(16);
+      if (ok) _exchangeX = rdev;
+      return envelope(ctrl, 'X_ExchangeInfo',
+          '<ServerInformation>'
+          '${atdrmBytesToHex([...ddev, ...rdev])}'
+          '</ServerInformation>');
     }
     if (body.contains('X_GetTranscodeSetting')) {
       return envelope(ctrl, 'X_GetTranscodeSetting',
@@ -342,7 +379,8 @@ void main() {
               connectFailures--;
               throw const AtdrmUpstreamException(503);
             }
-            return _FakeSession();
+            return PixelaStreamSession(
+                playback: _FakeSession(), headerInfo: null);
           },
           lockPollInterval: Duration.zero,
           lockPollAttempts: 4,
@@ -391,6 +429,52 @@ void main() {
         '&videoBitrate=6000,6000,5500,5000&dualMono=LL'
         '&deliverymode=inside',
       );
+    });
+
+    test('the keep-alive exchanges while the stream runs and '
+        'stops with the session', () async {
+      final ch = await channel();
+      final eng = PixelaPlaybackEngine(
+        registration: _registration,
+        discovery: _Discovery(),
+        keyStore: keyStore,
+        pairingService: pairing,
+        sessionStore: store,
+        tunerControl: PixelaTunerControl(
+          soap: SoapTransport(
+              client: MockClient((req) async => device.handle(req))),
+        ),
+        streamConnector: (
+            {required host,
+            required port,
+            required requestTarget,
+            required session}) async =>
+          PixelaStreamSession(
+            playback: _FakeSession(),
+            headerInfo: AtdrmHeaderInfo(
+              period: 0,
+              baseKey: device.streamBaseKey,
+              counterSeed: device.streamCounterSeed,
+              rawTail: Uint8List(16),
+              plain: Uint8List(188),
+            ),
+          ),
+        lockPollInterval: Duration.zero,
+        lockPollAttempts: 4,
+        keepaliveInterval: const Duration(milliseconds: 25),
+      );
+      final session = await eng.startLivePlayback(ch, ch.res.single);
+      await Future<void>.delayed(const Duration(milliseconds: 160));
+      expect(device.exchangeCount, greaterThanOrEqualTo(3));
+      // Every exchange verified on the device, so each
+      // tick sent a fresh ClientInformation.
+      expect(device.exchangeInfos.toSet().length,
+          device.exchangeInfos.length);
+      await session.stop();
+      final atStop = device.exchangeCount;
+      await Future<void>.delayed(const Duration(milliseconds: 90));
+      expect(device.exchangeCount, atStop,
+          reason: 'no exchanges after stop');
     });
 
     test('a 503 runs a full re-pairing and retries once', () async {
@@ -468,7 +552,7 @@ void main() {
             required port,
             required requestTarget,
             required session}) async =>
-          _FakeSession(),
+          PixelaStreamSession(playback: _FakeSession(), headerInfo: null),
       );
       await expectLater(
         bare.startLivePlayback(ch, ch.res.single),
