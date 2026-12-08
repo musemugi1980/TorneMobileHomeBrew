@@ -2,9 +2,7 @@
 
 Sony のサポート終了後も、公式ファームウェアの nasne をスマートフォンから操作し続けるための、非公式・個人開発のクライアントアプリです。iOS / Android / Mac / Windows / Linux に対応しています。
 
-## 現状
-
-v1.5.0 をリリースしました。配布物 (IPA / APK / Mac 版 / Windows 版 / Linux 版) は GitHub Releases から入手できます。
+本リポジトリは、mar1mo-41414 による torne mobile HomeBrew の派生版 (fork) です。オリジナル版の機能に加えて、PIXELA のネットワークチューナー (SB-TV06-WRIP / PIX-BR310W / FMV-NTV1 など) のライブ視聴・番組表・予約・録画にも対応しています。対応機種など詳しくは「PIXELA チューナーについて」を見てください。
 
 ## 機能
 
