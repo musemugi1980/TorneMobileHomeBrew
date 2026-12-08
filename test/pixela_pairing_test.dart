@@ -43,6 +43,14 @@ class _SoapDevice {
   bool registered = false;
   bool rejectResume = false;
   bool rejectPairing = false;
+
+  /// FMV-NTV1 shape (design section 15): the registration
+  /// actions are not implemented and fault with UPnP 401.
+  bool noRegistration = false;
+
+  /// X_RegistClientID fails with a plain HTTP 500 (not a 401
+  /// fault): a real error, not a missing action.
+  bool registBroken = false;
   String? deletedClid;
 
   String _respond(List<int> rClient, List<int> plainData) {
@@ -97,15 +105,30 @@ class _SoapDevice {
       return m?.group(1) ?? '';
     }
 
+    http.Response invalidAction() => http.Response(
+          '<?xml version="1.0"?>'
+          '<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">'
+          '<s:Body><s:Fault><faultcode>s:Client</faultcode>'
+          '<faultstring>UPnPError</faultstring><detail>'
+          '<UPnPError xmlns="urn:schemas-upnp-org:control-1-0">'
+          '<errorCode>401</errorCode>'
+          '<errorDescription>Invalid Action</errorDescription>'
+          '</UPnPError></detail></s:Fault></s:Body></s:Envelope>',
+          500,
+        );
     if (body.contains('X_RegistClientID')) {
+      if (registBroken) return http.Response('refused', 500);
+      if (noRegistration) return invalidAction();
       registered = true;
       return envelope('X_RegistClientID', '<Res>1</Res><Clnum>1</Clnum>');
     }
     if (body.contains('X_VerifyClientID')) {
+      if (noRegistration) return invalidAction();
       return envelope('X_VerifyClientID',
           '<Res>${registered ? 1 : 0}</Res><Clnum>1</Clnum>');
     }
     if (body.contains('X_DeleteClientID')) {
+      if (noRegistration) return invalidAction();
       registered = false;
       deletedClid = arg('Clid');
       return envelope('X_DeleteClientID', '');
@@ -215,6 +238,45 @@ void main() {
       expect(device.registered, isFalse);
       expect(device.deletedClid, isNotNull);
       expect(device.deletedClid, hasLength(32));
+    });
+
+    test('a device without registration pairs with the rounds alone',
+        () async {
+      final device = _SoapDevice(_makeRand('device'))..noRegistration = true;
+      final service = _service(device);
+      final session =
+          await service.fullPairing(controlUrl: _controlUrl, keys: _keys);
+      expect(session.p, device.p);
+      expect(session.deviceKey, device.deviceKey);
+      expect(session.bDev, device.bDev);
+      expect(device.registered, isFalse);
+      final state =
+          await service.state(controlUrl: _controlUrl, session: session);
+      expect(state, PixelaPairingState.paired);
+    });
+
+    test('a failed pairing without registration attempts no cleanup',
+        () async {
+      final device = _SoapDevice(_makeRand('device'))
+        ..noRegistration = true
+        ..rejectPairing = true;
+      final service = _service(device);
+      await expectLater(
+        service.fullPairing(controlUrl: _controlUrl, keys: _keys),
+        throwsA(isA<NasneError>()),
+      );
+      expect(device.deletedClid, isNull);
+    });
+
+    test('a non-401 registration failure still aborts the pairing',
+        () async {
+      final device = _SoapDevice(_makeRand('device'))..registBroken = true;
+      final service = _service(device);
+      await expectLater(
+        service.fullPairing(controlUrl: _controlUrl, keys: _keys),
+        throwsA(isA<NasneError>()),
+      );
+      expect(device.p, isNull);
     });
 
     test('state without a session is noSession', () async {

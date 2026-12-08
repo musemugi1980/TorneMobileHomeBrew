@@ -297,10 +297,21 @@ class PixelaPairingService {
     );
   }
 
+  /// Whether [error] is the UPnP 401 (Invalid Action) fault: the
+  /// action is not implemented on this device at all.
+  static bool _isInvalidAction(Object error) =>
+      error is NasneError && error.code == '401';
+
   /// Full pairing from a fresh identity: register, verify, round
   /// 1 and round 2. The device-info block's id order is tried as
   /// (ClientID, UID) first and retried swapped, as measured; the
   /// accepted order is kept in the session.
+  ///
+  /// Devices without client registration (design section 15,
+  /// measured on the FMV-NTV1) fault X_RegistClientID with
+  /// Invalid Action; registration and verification are skipped
+  /// there and the rounds stand alone, as the official client
+  /// for that device does them.
   Future<PairingSession> fullPairing({
     required Uri controlUrl,
     required AtdrmKeys keys,
@@ -310,18 +321,28 @@ class PixelaPairingService {
     final value =
         ByteData.sublistView(valueBytes).getUint32(0, Endian.big);
     final ids = createClientIdUid(keys, kCaller, rand: _rand);
-    final reg = await registClientId(controlUrl, ids.clientId);
-    if (reg.res < 1) {
-      throw NasneError.parse('atdrm:X_RegistClientID',
-          cause: 'registration refused '
-              '(regist Res=${reg.res}, Clnum=${reg.clnum})');
+    var registered = false;
+    try {
+      final reg = await registClientId(controlUrl, ids.clientId);
+      if (reg.res < 1) {
+        throw NasneError.parse('atdrm:X_RegistClientID',
+            cause: 'registration refused '
+                '(regist Res=${reg.res}, Clnum=${reg.clnum})');
+      }
+      registered = true;
+    } on NasneError catch (e) {
+      if (!_isInvalidAction(e)) rethrow;
+      // No client registration on this device: the pairing
+      // rounds stand alone (section 15).
     }
     try {
-      final check = await verifyClientId(controlUrl, ids.clientId);
-      if (check.res < 1) {
-        throw NasneError.parse('atdrm:X_VerifyClientID',
-            cause: 'registration did not take '
-                '(verify Res=${check.res}, Clnum=${check.clnum})');
+      if (registered) {
+        final check = await verifyClientId(controlUrl, ids.clientId);
+        if (check.res < 1) {
+          throw NasneError.parse('atdrm:X_VerifyClientID',
+              cause: 'registration did not take '
+                  '(verify Res=${check.res}, Clnum=${check.clnum})');
+        }
       }
       AtdrmException? lastError;
       for (final swapped in [false, true]) {
@@ -360,10 +381,14 @@ class PixelaPairingService {
       // remove the registration again so it does not sit in the
       // device's small client table as an orphan. Best effort —
       // the original failure is what the caller needs to see.
-      try {
-        await deleteClientId(controlUrl, ids.clientId);
-      } catch (_) {
-        // Ignored: cleanup must not mask the pairing failure.
+      // Devices without registration have nothing to clean up
+      // (and no X_DeleteClientID to clean it with).
+      if (registered) {
+        try {
+          await deleteClientId(controlUrl, ids.clientId);
+        } catch (_) {
+          // Ignored: cleanup must not mask the pairing failure.
+        }
       }
       rethrow;
     }
@@ -389,15 +414,25 @@ class PixelaPairingService {
 
   /// The pairing state for display: no local session, the device
   /// still knows our ClientID, or it no longer does.
+  ///
+  /// Devices without client registration (section 15) fault the
+  /// verify with Invalid Action; a stored session is all that
+  /// can be known there, so it reads as paired and the recovery
+  /// ladder decides at view time.
   Future<PixelaPairingState> state({
     required Uri controlUrl,
     required PairingSession? session,
   }) async {
     if (session == null) return PixelaPairingState.noSession;
-    final check = await verifyClientId(controlUrl, session.clientId);
-    return check.res >= 1
-        ? PixelaPairingState.paired
-        : PixelaPairingState.needsRepairing;
+    try {
+      final check = await verifyClientId(controlUrl, session.clientId);
+      return check.res >= 1
+          ? PixelaPairingState.paired
+          : PixelaPairingState.needsRepairing;
+    } on NasneError catch (e) {
+      if (_isInvalidAction(e)) return PixelaPairingState.paired;
+      rethrow;
+    }
   }
 
   /// The recovery ladder (design section 3.3): resume with the
