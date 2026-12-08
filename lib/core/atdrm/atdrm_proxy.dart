@@ -33,14 +33,18 @@ class AtdrmUpstreamException implements Exception {
 }
 
 class AtdrmProxy {
-  AtdrmProxy._(
-      this._socket, this._server, this._plain, this._subscription, this._diag);
+  AtdrmProxy._(this._socket, this._server, this._plain, this._subscription,
+      this._diag, this.headerInfo);
 
   final Socket _socket;
   final HttpServer _server;
   final StreamController<Uint8List> _plain;
   final StreamSubscription<Uint8List>? _subscription;
   final DiagLog _diag;
+
+  /// The validated stream header. The mutual-auth
+  /// keep-alive (design section 17) seeds itself from it.
+  final AtdrmHeaderInfo headerInfo;
   bool _stopped = false;
   bool _served = false;
   int _servedBytes = 0;
@@ -170,8 +174,8 @@ class AtdrmProxy {
         unawaited(() async {
           try {
             server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-            final proxy =
-                AtdrmProxy._(socket, server!, plain, subscription, diag);
+            final proxy = AtdrmProxy._(
+                socket, server!, plain, subscription, diag, info);
             server!.listen(proxy._handleRequest);
             ready.complete(proxy);
           } catch (e) {

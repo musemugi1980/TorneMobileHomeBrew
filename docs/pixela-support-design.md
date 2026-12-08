@@ -860,3 +860,54 @@ AppBar の更新ボタンは従来からあるが、空状態そのもの
   明示操作に限る。
 - 他の一覧 (録画・予約・番組表) の空状態は今回
   対象外。AppBar の更新は従来どおり使える。
+
+## 17. ストリームのキープアライブ (Phase 14)
+
+### 17.1 実測 (2026-12-08、POE-BR100-YB1)
+
+HomeBrew のライブ再生が約 1 分で止まる問題を切り分けた。
+X_ExchangeInfo を送らないストリームは、開始から
+60.6 秒で機器側から TCP を切断された (受信 56 MB、
+C/N 27.0 でロック安定)。20 秒間隔で X_ExchangeInfo を
+送ると 180 秒 (計測上限) まで生き残り、交換は 8 回
+すべて成功した。機器は相互認証のないセッションを
+約 60 秒で破棄する。
+
+相互認証 (X_ExchangeInfo) の形式は、公式クライアントの
+実装と実機応答で確認した:
+
+- カウンタはストリームヘッダー [40:44] の BE32 を種に、
+  交換ごとに +1 する。
+- D = MD5(BE32(ctr) ‖ X ‖ P)。X は初回がヘッダーの
+  ベース鍵 [24:40]、以降は前回応答の Rdev。
+- ClientInformation は小文字 hex(D ‖ Rm) (ダイジェストが
+  先、Rm は毎回新しい 16 バイト乱数)。
+- ServerInformation は hex(Ddev ‖ Rdev) で、
+  Ddev = MD5(BE32(ctr) ‖ Rm ‖ P) を検証する。
+- 公式クライアントの送信間隔は 20 秒 (初回は開始から
+  約 20 秒)。失敗時は同じ ClientInformation を次の
+  周期に再送し、成功した時点で破棄する。
+
+### 17.2 設計
+
+- lib/core/atdrm/mutual_auth.dart に相互認証の状態機械
+  AtdrmMutualAuth を置く。P・ベース鍵・カウンタ種から
+  ClientInformation を組み立て、ServerInformation を
+  検証して次の X へ引き継ぐ。乱数は既存の
+  secureRandomBytes を使う。
+- AtdrmKeepalive が 20 秒周期で交換を駆動する。交換の
+  実体は関数として注入し、エンジン側で
+  PixelaTunerControl.exchangeInfo (X_ExchangeInfo) に
+  結線する。失敗 (SOAP エラー、応答欠落、ダイジェスト
+  不一致) は同じ ClientInformation を次周期に再送し、
+  再生側へ例外は出さない。診断ログには段階と結果だけを
+  残す (値は出さない)。
+- AtdrmProxy は解析したヘッダー情報 (AtdrmHeaderInfo)
+  を公開する。PixelaStreamConnector は再生セッションと
+  ヘッダー情報を併せて返し、エンジンはストリーム開始
+  後にキープアライブを開始して、PlaybackSession の
+  stop() で一緒に止める。ライブ・録画の両経路
+  (§5 / §13、_start 配下) に適用する。
+- 間隔は 20 秒固定 (実測どおり)。切断後の再接続は
+  既存の 503 リカバリーラダーのままで、キープアライブ
+  側では扱わない。

@@ -29,7 +29,8 @@ class AtdrmHeaderInfo {
   /// The base key the segment keys derive from.
   final Uint8List baseKey;
 
-  /// The mutual-auth counter seed (informational here).
+  /// The mutual-auth counter seed (design section 17):
+  /// the keep-alive's counter counts up from this value.
   final int counterSeed;
 
   /// The last 16 bytes of the RAW (still encrypted) header

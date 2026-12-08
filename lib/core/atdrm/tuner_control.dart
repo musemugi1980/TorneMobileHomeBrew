@@ -3,8 +3,11 @@
 /// transcode setting, tune, and read the OFDM lock state. All
 /// three work without pairing (hardware-measured); the values
 /// are read fresh from the device on every start, never assumed.
+/// Section 17 adds the X_ExchangeInfo stream keep-alive, the
+/// one action here that runs under a pairing session.
 library;
 
+import '../errors.dart';
 import '../models/device.dart';
 import '../transport/soap_transport.dart';
 
@@ -82,5 +85,23 @@ class PixelaTunerControl {
   Future<double?> getOfdmCn(Uri controlUrl) async {
     final values = await _call(controlUrl, 'X_GetOfdmTunerInfo', {});
     return double.tryParse(values['Cn'] ?? '');
+  }
+
+  /// X_ExchangeInfo (design section 17): sends one
+  /// ClientInformation built by the mutual-auth state
+  /// machine and returns the device's ServerInformation
+  /// for verification. The exchange itself is stateless
+  /// here; the session state lives in AtdrmMutualAuth.
+  Future<String> exchangeInfo(
+      Uri controlUrl, String clientInformation) async {
+    final values = await _call(controlUrl, 'X_ExchangeInfo', {
+      'ClientInformation': clientInformation,
+    });
+    final server = values['ServerInformation'];
+    if (server == null || server.isEmpty) {
+      throw NasneError.parse('pixela:exchange-info',
+          cause: 'missing ServerInformation');
+    }
+    return server;
   }
 }
