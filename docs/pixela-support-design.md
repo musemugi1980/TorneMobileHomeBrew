@@ -102,6 +102,9 @@ description を返すため、現状は濾過で捨てられているだけで�
 
 決定: 同じ発見・パースを流用し、識別条件を分ける。
 
+(2026-12-10 追記: 発見経路は SSDP のみでなく、PIXELA 用の
+サブネット走査も併走する構成に改めた。§18 (Phase 15) を参照。)
+
 - PIXELA チューナーの識別は modelName 一覧ではなく、
   **サービス `urn:schemas-pixela.jp:service:X_AirTunerControl:1` の有無**。
   SB-TV06-WRIP (POE-BR310L-SB1)、POE-BR310L-SB2、PIX-BR310L、PIX-BR310W、
@@ -911,3 +914,63 @@ C/N 27.0 でロック安定)。20 秒間隔で X_ExchangeInfo を
 - 間隔は 20 秒固定 (実測どおり)。切断後の再接続は
   既存の 503 リカバリーラダーのままで、キープアライブ
   側では扱わない。
+
+## 18. PIXELA のサブネット走査 (Phase 15)
+
+### 18.1 問題
+
+PIXELA 検索は SSDP 一本だった (§2.1)。`SsdpTransport` は
+any-address に bind した単一ソケットから M-SEARCH を送る
+実装で、送出 NIC は OS のルーティング (メトリクス) 任せに
+なる。複数 NIC 環境では仮想 NIC (Hyper-V / VMware / WSL 等)
+や VPN 側が優先されると M-SEARCH が実 LAN に届かず、検索が
+空振りする。dart:io の RawDatagramSocket には送出
+インターフェースの指定口がないため、SSDP 側では直せない。
+
+nasne 側は同じ弱さへの保険としてサブネット走査
+(SubnetScanDiscoveryService、計画 16.3) が併走しているが、
+探針が nasne WebAPI のため PIXELA には使えなかった。
+POE-BR100-YB1 がアプリの SSDP 検索で見つからず手動登録で
+見えた件 (2026-12-08) は、この形と一致する (当時は複数 NIC
+起因かどうかの切り分けはしていない)。
+
+### 18.2 設計
+
+nasne 側の形にそのまま合わせる。
+
+- `PixelaDiscoveryService` インターフェース
+  (discoverPixela + describe) を新設し、SSDP 実装
+  (SsdpDiscoveryService) と走査実装を同じ境界の後ろに置く。
+- `PixelaSubnetScanDiscoveryService`: 自機の全インターフェース
+  のプライベート IPv4 から /24 を導出 (localSubnetBases を
+  流用) し、各ホストの `http://<host>:49152/description.xml`
+  (手動登録で実測済みの経路) を取得、パースした description
+  の X_AirTunerControl 有無で識別する。安い事前探針は置か
+  ない (description 取得が探針と識別を兼ねる。49152 は家庭
+  LAN では静かなポートで、実害はない)。
+- 走査の打ち切り・並列度・タイムアウトは nasne 側と同一
+  (最初に機器が見つかったサブネットで止まる、64 並列、
+  probe 800 ms、/24 1 面あたり最大約 3.2 秒)。
+- `CompositePixelaDiscoveryService` が SSDP と走査の両方を
+  常時走らせ、host で重複を除いてマージする (nasne 側の
+  CompositeDiscoveryService と同じ判断: フォールバック式に
+  すると SSDP 無応答の機器を構造的に取りこぼす)。
+  providers.dart の pixelaDiscoveryServiceProvider が
+  組み立て箇所。設定画面の呼び出し (discoverPixela /
+  describe) は不変。
+
+### 18.3 検証状態
+
+- 単体テスト (test/pixela_discovery_scan_test.dart):
+  走査の識別 (PIXELA fixture のみ採用、nasne description と
+  非 description 応答を除外)、サブネット打ち切り、空振り、
+  describe の委譲、Composite のマージと重複除去。
+- 全スイート: 追加分 7 件を含む 1119 件が通過。ただし
+  pixela_live_test のキープアライブ実時間テスト (25 ms 間隔
+  の交換回数を数える) が全スイート実行時に 1 件落ちる。
+  未変更の main (89f0d6a) でも同一条件で同じテストが落ち、
+  単体実行では通過するため、本変更とは無関係の環境負荷に
+  よるタイミングフレークと判断した (2026-12-10)。
+- 実機検証は未実施。複数 NIC の Windows 機で、SSDP で
+  見つからなかったチューナーが検索で見つかることを確認
+  するのが残作業。

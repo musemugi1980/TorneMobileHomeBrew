@@ -62,6 +62,7 @@ export 'services/dtcp_playback.dart';
 export 'services/discovery.dart';
 export 'services/epg.dart';
 export 'services/discovery_scan.dart';
+export 'services/pixela_discovery_scan.dart';
 export 'services/interfaces.dart';
 export 'services/live_catalog.dart';
 export 'services/metadata.dart';

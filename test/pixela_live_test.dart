@@ -231,9 +231,11 @@ class _Device {
   }
 }
 
-class _Discovery implements DiscoveryService {
+class _Discovery implements PixelaDiscoveryService {
   @override
-  Future<List<NasneDevice>> discover({Duration timeout = Duration.zero}) =>
+  Future<List<NasneDevice>> discoverPixela({
+    Duration timeout = Duration.zero,
+  }) =>
       throw UnimplementedError();
 
   @override
