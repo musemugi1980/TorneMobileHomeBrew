@@ -242,8 +242,11 @@ class PixelaEpgDatabase {
       final descLen = plain[textStart - 1];
       final List<int> titleBytes;
       final List<int> descBytes;
-      if (titleLen + descLen > 0 &&
-          textStart + titleLen + descLen <= segEnd) {
+      // Length-exact extraction: the two length bytes delimit
+      // the text, so every byte inside them is real text.
+      final exact = titleLen + descLen > 0 &&
+          textStart + titleLen + descLen <= segEnd;
+      if (exact) {
         titleBytes = plain.sublist(textStart, textStart + titleLen);
         descBytes = _joinDescItems(plain.sublist(
             textStart + titleLen, textStart + titleLen + descLen));
@@ -269,8 +272,8 @@ class PixelaEpgDatabase {
         eventId: c.ev,
         start: _instant(c.start),
         durationSec: c.dur,
-        title: decodePixelaEpgText(titleBytes),
-        description: decodePixelaEpgText(descBytes),
+        title: decodePixelaEpgText(titleBytes, trimTrailer: !exact),
+        description: decodePixelaEpgText(descBytes, trimTrailer: !exact),
         genreSlots: _genreAt(plain, i, segEnd),
       );
     }
