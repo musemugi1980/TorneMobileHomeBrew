@@ -17,25 +17,28 @@ import 'package:tmhb/core/core.dart';
 /// itself verified byte-exact against the device's DIDL for
 /// the present event and against the official app for the
 /// pinned commercial events); the Dart port must reproduce
-/// every record. Accepted equivalences:
+/// every record. The goldens were regenerated on 2026-12-10
+/// from the reference decoder after its three fixes (record
+/// bounds for index-only records, trailer trim only on the
+/// fallback path, WHATWG euc-jp values for six JIS X 0208
+/// cells in both paths); the Dart decoder was aligned to the
+/// same behaviour — for the six cells it now agrees with the
+/// standard decoder (nasne side), whose shared tables carry
+/// the WHATWG values. Accepted equivalences:
 ///
-///  * JIS X 0208 1-33 (wave dash) is U+301C in the
-///    reference's EUC-JP codec and U+FF5E in the app's shared
-///    character tables (the nasne guide renders the same
-///    glyph U+FF5E), so the two are normalised before
-///    comparing.
+///  * JIS X 0208 1-33 (wave dash), 1-34 (parallel) and 1-61
+///    (minus) were U+301C / U+2016 / U+2212 in the
+///    reference's EUC-JP codec before its 2026-12-10 fix
+///    and U+FF5E / U+2225 / U+FF0D in the app's shared
+///    character tables; the comparison still normalises
+///    the pairs, though both sides now emit the WHATWG
+///    values.
 ///  * The reference renders ARIB programme marks directly
 ///    as bracketed labels ([字], [手], …) while the Dart
 ///    decoder emits the mark characters themselves (the
 ///    app labels them later, in normalizeBroadcastText), so
 ///    the Dart side is canonicalised through the same label
 ///    table before comparing.
-///  * JIS X 0208 1-34 is U+2016 in the reference's EUC-JP
-///    codec and U+2225 in the app's shared character
-///    tables; normalised the same way.
-///  * JIS X 0208 1-29 (the minus sign) is U+2212 in the
-///    reference's EUC-JP codec and U+FF0D in the app's
-///    shared character tables; normalised the same way.
 ///  * A '?' in the golden may match a '?' in the Dart
 ///    output (both decoders failed on the same cell) or
 ///    one or two real runes (a decoded cell the reference

@@ -94,12 +94,33 @@ class _Tables {
   };
 }
 
+/// Cells where the WHATWG euc-jp index wins over the JIS
+/// X 0213 remapping, keyed by JIS code ((ku + 0x20) << 8 |
+/// (cell + 0x20)). The shared kanjiBase table already carries
+/// these values, so the kanji path (and the standard decoder,
+/// which resolves both paths through that table) yields them
+/// as-is; the reference decoder applies the same overrides in
+/// both of its paths (its 2026-12-10 fix). Without them, a
+/// plane-1-designated span would render 〜 as U+301C where
+/// every other path renders U+FF5E, and likewise for the
+/// parallel, minus, cent, pound and not signs.
+const _whatwgOverrides = {
+  0x2141: 0xff5e, // ～ FULLWIDTH TILDE (X 0213: U+301C)
+  0x2142: 0x2225, // ∥ PARALLEL TO (X 0213: U+2016)
+  0x215d: 0xff0d, // － FULLWIDTH HYPHEN-MINUS (X 0213: U+2212)
+  0x2171: 0xffe0, // ￠ FULLWIDTH CENT SIGN
+  0x2172: 0xffe1, // ￡ FULLWIDTH POUND SIGN
+  0x224c: 0xffe2, // ￢ FULLWIDTH NOT SIGN
+};
+
 /// The character at JIS X 0213 plane 1 (ku, cell), both
 /// 1-based: the X 0213 difference table wins over the
 /// X 0208 base (additions and remapped codepoints alike),
-/// as in the standard decoder.
+/// except for the WHATWG cells above.
 String? _plane1Char(int ku, int cell) {
   if (ku < 1 || cell < 1 || cell > 94) return null;
+  final whatwg = _whatwgOverrides[((ku + 0x20) << 8) | (cell + 0x20)];
+  if (whatwg != null) return String.fromCharCode(whatwg);
   final t = _Tables.instance;
   final index = (ku - 1) * 94 + (cell - 1);
   final over = t.x0213[index];
@@ -247,7 +268,16 @@ String _twoByte(int code, String kind) {
 /// Decodes one side (title or description) of a record's text.
 /// Never throws; undecodable cells become '?', as in the
 /// reference decoder.
-String decodePixelaEpgText(List<int> b) {
+///
+/// [trimTrailer] is for fallback-extracted text only: its
+/// tail can run into the record trailer, so a few non-text
+/// characters at the end are trimmed. Length-exact text is
+/// never trimmed — the trim eats real trailing characters
+/// (a doubled ！/？, a ！？ ending), as the reference
+/// decoder's 2026-12-10 fix established (it trims only on
+/// its fallback path). The standard decoder (nasne side)
+/// has no such trim at all.
+String decodePixelaEpgText(List<int> b, {bool trimTrailer = false}) {
   final out = StringBuffer();
   final g = ['kanji', 'alnum', 'hiragana', 'katakana'];
   var gl = 0;
@@ -455,10 +485,13 @@ String decodePixelaEpgText(List<int> b) {
     i += 1;
   }
   var s = out.toString();
-  // Trim the record trailer (a few non-text bytes at the end):
-  // lone ASCII junk right after a Japanese character, or a
-  // stray fullwidth letter/digit right after 。, ？ or ！.
-  s = s.replaceAll(RegExp("(?<=[^\\x00-\\x7f])[!\"'0-9]{1,3}\$"), '');
-  s = s.replaceAll(RegExp('(?<=[。？！])[！-～]{1,3}\$'), '');
+  if (trimTrailer) {
+    // Trim the record trailer (a few non-text bytes at the
+    // end): lone ASCII junk right after a Japanese character,
+    // or a stray fullwidth letter/digit right after 。, ？
+    // or ！. Fallback-extracted text only (see the doc above).
+    s = s.replaceAll(RegExp("(?<=[^\\x00-\\x7f])[!\"'0-9]{1,3}\$"), '');
+    s = s.replaceAll(RegExp('(?<=[。？！])[！-～]{1,3}\$'), '');
+  }
   return s;
 }
