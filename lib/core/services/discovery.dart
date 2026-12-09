@@ -14,7 +14,7 @@ import '../transport/ssdp_transport.dart';
 import '../transport/xml_util.dart';
 import 'interfaces.dart';
 
-class SsdpDiscoveryService implements DiscoveryService {
+class SsdpDiscoveryService implements DiscoveryService, PixelaDiscoveryService {
   SsdpDiscoveryService({
     SsdpTransport? ssdp,
     http.Client? client,
@@ -57,9 +57,10 @@ class SsdpDiscoveryService implements DiscoveryService {
   /// Discovers PIXELA tuners on the LAN: the same SSDP search and
   /// description parse as [discover], filtered by
   /// [NasneDevice.isPixela] instead of [NasneDevice.isNasne]
-  /// (design section 2.1). The subnet scan is not part of this:
-  /// its probe is the nasne WebAPI, which a PIXELA tuner never
-  /// answers.
+  /// (design section 2.1). This is the SSDP implementation only;
+  /// the PIXELA subnet scan (design section 18) is a separate
+  /// implementation, and the two are composed in the provider.
+  @override
   Future<List<NasneDevice>> discoverPixela({
     Duration timeout = const Duration(seconds: 3),
   }) async {

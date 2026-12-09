@@ -115,14 +115,23 @@ final registrationServiceProvider = Provider<RegistrationService>(
   (ref) => WebApiRegistrationService(client: ref.watch(httpClientProvider)),
 );
 
-/// PIXELA discovery is SSDP-only: the subnet scan's probe is the
-/// nasne WebAPI, which a PIXELA tuner never answers (design
-/// section 2.1).
-final pixelaDiscoveryServiceProvider = Provider<SsdpDiscoveryService>(
-  (ref) => SsdpDiscoveryService(
-    client: ref.watch(httpClientProvider),
-    lockGuard: MethodChannelMulticastLockGuard(),
-  ),
+/// PIXELA discovery chain (design section 18): SSDP and the
+/// PIXELA unicast subnet scan both run and their results are
+/// merged, mirroring the nasne chain — the scan covers
+/// multi-NIC machines whose multicast egress never reaches the
+/// LAN the tuner sits on. Manual registration stays available
+/// in the settings screen regardless. On Android the SSDP step
+/// holds a WifiManager.MulticastLock while searching (plan 17).
+final pixelaDiscoveryServiceProvider = Provider<PixelaDiscoveryService>(
+  (ref) => CompositePixelaDiscoveryService([
+    SsdpDiscoveryService(
+      client: ref.watch(httpClientProvider),
+      lockGuard: MethodChannelMulticastLockGuard(),
+    ),
+    PixelaSubnetScanDiscoveryService(
+      client: ref.watch(httpClientProvider),
+    ),
+  ]),
 );
 
 final pixelaRegistrationServiceProvider =

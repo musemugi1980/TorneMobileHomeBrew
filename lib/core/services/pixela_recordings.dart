@@ -29,7 +29,7 @@ class PixelaRecordingService {
   }) : _soap = soap ?? SoapTransport();
 
   final RegisteredPixela registration;
-  final DiscoveryService discovery;
+  final PixelaDiscoveryService discovery;
   final SoapTransport _soap;
 
   static const int _pageSize = 100;

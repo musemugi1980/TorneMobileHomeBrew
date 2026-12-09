@@ -71,9 +71,11 @@ const _didlRecordings =
     '</item>'
     '</DIDL-Lite>';
 
-class _Discovery implements DiscoveryService {
+class _Discovery implements PixelaDiscoveryService {
   @override
-  Future<List<NasneDevice>> discover({Duration timeout = Duration.zero}) =>
+  Future<List<NasneDevice>> discoverPixela({
+    Duration timeout = Duration.zero,
+  }) =>
       throw UnimplementedError();
 
   @override

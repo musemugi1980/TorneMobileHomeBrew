@@ -63,7 +63,7 @@ class PixelaLiveCatalog implements LiveCatalogService {
   }) : _soap = soap ?? SoapTransport();
 
   final RegisteredPixela registration;
-  final DiscoveryService discovery;
+  final PixelaDiscoveryService discovery;
   final SoapTransport _soap;
 
   Future<String> _browse(Uri cdsUrl, String objectId, String flag) async {
@@ -181,7 +181,7 @@ class PixelaPlaybackEngine implements PlaybackEngine {
               });
 
   final RegisteredPixela registration;
-  final DiscoveryService discovery;
+  final PixelaDiscoveryService discovery;
   final AtdrmKeyStore keyStore;
   final PixelaPairingService pairingService;
   final PairingSessionStore sessionStore;

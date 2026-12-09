@@ -28,6 +28,23 @@ abstract interface class DiscoveryService {
   Future<NasneDevice> describe(Uri location);
 }
 
+/// PIXELA discovery (design section 2.1 / 18): one search entry
+/// point, several implementations (SSDP, unicast subnet scan)
+/// composed into a single merged result by the caller-facing
+/// composite. Identification is always by device description
+/// content (the X_AirTunerControl service), never by headers or
+/// probe answers alone.
+abstract interface class PixelaDiscoveryService {
+  Future<List<NasneDevice>> discoverPixela({Duration timeout});
+
+  /// Fetches and parses a device description from [location]
+  /// (the measured `:49152/description.xml` URL). Manual
+  /// registration and re-verification go through this, so every
+  /// implementation offers it; scan-only implementations
+  /// delegate to the SSDP implementation's transport.
+  Future<NasneDevice> describe(Uri location);
+}
+
 /// Registration flow: description -> MAC -> PIN derivation ->
 /// PINVerify (plan 5.2 / 11.5).
 abstract interface class RegistrationService {
