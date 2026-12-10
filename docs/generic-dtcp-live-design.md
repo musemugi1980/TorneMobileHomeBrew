@@ -1,6 +1,7 @@
 # 汎用 DTCP-IP 機器ライブ対応 設計書
 
-状態: 設計案 (2026-12-10)。実装はまだ行っていない。
+状態: 設計確定 (2026-12-10)。Phase 1 (識別・発見・登録) は
+同日実装済み (§7)。
 対象: DTCP-IP のライブ配信を持つ汎用 DLNA メディアサーバー
 (nasne でも PIXELA でもない機器)。
 実機検証の土台は J:COM LINK XA401 (KDDI、192.168.0.16) で、
@@ -75,14 +76,25 @@ stream 実測による。
   サブネット走査は nasne / PIXELA 固有の probe を使う
   ため汎用機器には使わない (XA401 は SSDP で発見できた
   実績がある — pydtcpip discover で取得済み)。
-- 手動登録 (IP / description URL) も既存導線に倣う。
+- 手動登録は description URL を入力する形にする
+  (Phase 1 で決定)。汎用スタックには固定の description
+  パスが無いため、IP だけでは辿れない (PIXELA の
+  `:49152/description.xml` のような実測済みパスが無い)。
+  スキームが省略された場合は http:// を補う。
 
 ## 3. 登録モデル
 
 - `RegisteredPixela` と同形の登録モデル
-  `RegisteredGenericDtcp` (仮称) を追加する:
-  UDN / ホスト / friendlyName / modelName を秘密なしで
-  永続化する。統合デバイス選択に第 3 の種別として載せる。
+  `RegisteredGenericDtcp` を追加する:
+  UDN / ホスト / friendlyName / modelName / manufacturer を
+  秘密なしで永続化する。統合デバイス選択に第 3 の種別
+  (`SelectedDeviceKind.genericDtcp`) として載せる。
+- PIXELA の登録レコードとの差: **descriptionUrl も保存
+  する** (Phase 1 で決定)。汎用スタックには固定の
+  description パスが無く、XA401 の description は URLBase
+  を持たず control URL が相対パス (/UD/<uuid>?N) なので、
+  発見時に SSDP LOCATION で得た URL が再検証・後続の
+  Browse の唯一の戻り道になる。
 - 画面表示名は機器の friendlyName をそのまま使う
   (AGENTS.md §4: 公式に無い表記を勝手に作らない)。
 
@@ -126,15 +138,30 @@ stream 実測による。
   共用する。nasne の live_screen / DeviceServices には
   手を入れない。
 - 設定画面に新しい節を追加する: 登録済み機器 /
-  機器を探す / 手動登録。節の名称は未確定事項
-  (公式表記が無いため、機器種別を表す最小限の
-  呼称にする)。DTCP 資格情報は既存の節を共用する
-  旨を節内に明記する。
+  機器を探す / 手動登録。節の名称は **「DTCP-IP 機器」**
+  とした (Phase 1 で決定。公式の製品呼称ではなく、
+  機器種別を表す最小限の記述的な呼称)。登録済み一覧は
+  既存の統合一覧 (登録済みデバイス) に行を続ける。
+  DTCP 資格情報は既存の節を共用する旨を節内に明記する。
+- ライブ以外のタブ (番組表 / 録画済み / 予約) は、
+  この種別では利用できない旨の表示に分岐する
+  (ライブのみの設計なので恒常的な仕様)。TV視聴タブは
+  Phase 3 でライブ画面に差し替わる。
 
 ## 7. フェーズ計画
 
 - Phase 1: 識別・発見・登録 (モデル、永続化、
-  設定画面、provider) + テスト。
+  設定画面、provider) + テスト。**実装済み (2026-12-10)**:
+  `NasneDevice.isGenericDtcp`、`RegisteredGenericDtcp`
+  (descriptionUrl を含む)、SSDP 発見 `discoverGeneric`
+  (発見ループは 3 種別で共通化)、登録サービス
+  `BrowseGenericDtcpRegistrationService` (登録条件は
+  ルート Browse 走査での videoBroadcast item の実在)、
+  UDN キーの登録ストア (generic_dtcp_registrations.json)、
+  統合デバイス選択への第 3 種別の追加、設定画面の
+  「DTCP-IP 機器」節と統合一覧の行、ホーム画面の分岐。
+  XA401 の実 description / DIDL をフィクスチャにした
+  テストで識別・登録・選択を検証。
 - Phase 2: ライブカタログ (ルート走査、id パース
   拡張) + XA401 実 dump のフィクスチャテスト。
 - Phase 3: 再生接続とライブ画面 + テスト。
@@ -150,7 +177,6 @@ stream 実測による。
   XA401 の res 3 種に合うか (Phase 2 で確定)。
 - SRM ストアの機器別キーが nasne 分と衝突しないか
   (Phase 3 で確認)。
-- 設定画面の新しい節の名称。
 - XA401 以外の汎用機 (DIGA 等の DMS) の band 構造。
   実測できた機器から対象にする。
 - X_DtcpPlus (dtcp-plus) はローカル視聴では未使用で
