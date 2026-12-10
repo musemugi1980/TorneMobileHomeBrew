@@ -1,7 +1,7 @@
 # 汎用 DTCP-IP 機器ライブ対応 設計書
 
-状態: 設計確定 (2026-12-10)。Phase 1 (識別・発見・登録) は
-同日実装済み (§7)。
+状態: 設計確定 (2026-12-10)。Phase 1 (識別・発見・登録) と
+Phase 2 (ライブカタログ) は同日実装済み (§7)。
 対象: DTCP-IP のライブ配信を持つ汎用 DLNA メディアサーバー
 (nasne でも PIXELA でもない機器)。
 実機検証の土台は J:COM LINK XA401 (KDDI、192.168.0.16) で、
@@ -113,10 +113,20 @@ stream 実測による。
 - `liveChannelFromDidl` の id パースに `_` 区切りの
   対応を追加する (nid / tsid / svid)。既存の `&`
   形式と at: 形式には手を入れない。
-- res の原画 / 変換の振り分けは LiveChannel の
-  originalRes / mobileRes (protocolInfo ベースの既存
-  規則) が XA401 の 3 種にどう効くか、フィクスチャで
-  検証する。
+- res の原画 / 変換の振り分け (Phase 2 で確定):
+  TitleRes.quality は res URL の quality パラメータ由来で、
+  XA401 の変換は `mobile1` / `mobile2` (nasne は
+  `mobile`)。選択規則 (originalRes / mobileRes) の
+  モバイル判定を前方一致に変え、mobile1 / mobile2 も
+  モバイルとして扱う。quality の値そのものは書き換え
+  ない (表示ラベルは実値フォールバック)。モバイルは
+  リスト順で最初にマッチしたもの = XA401 では高ビット
+  レート側 (mobile1、1280x720)。mobile2 (720x480) は
+  二値の画質選択には出さない。
+- band 検出はルート直下の 1 階層のみ (XA401 / nasne の
+  実測形状)。チャンネル item がルート直下に並ぶ形状や、
+  band がさらに深い階層にある形状は未実測のため扱わない
+  (§8)。
 
 ## 5. 再生
 
@@ -164,6 +174,16 @@ stream 実測による。
   テストで識別・登録・選択を検証。
 - Phase 2: ライブカタログ (ルート走査、id パース
   拡張) + XA401 実 dump のフィクスチャテスト。
+  **実装済み (2026-12-10)**: `GenericLiveCatalogService`
+  (保存済み descriptionUrl から describe し直し、ルート
+  走査で videoBroadcast item を直接持つコンテナだけを
+  band 化。録画コンテナ配下には降りない)、id パースの
+  `_` 区切り対応、res 選択のモバイル前方一致。
+  フィクスチャ検証: 地上 band の 5 チャンネルについて
+  チャンネル名・現在番組・nid/tsid/svid・res 3 種の
+  振り分けまで確認。XA401 の item は
+  scheduledStartTime / EndTime を持たない (programStart /
+  programEnd は null になる) ことも実測で確定。
 - Phase 3: 再生接続とライブ画面 + テスト。
 - Phase 4: 実機検証 (XA401 を Windows ビルドから
   ライブ再生する)。
@@ -173,8 +193,8 @@ stream 実測による。
 - 録画が 1 件以上入った XA401 で、`0/rec` 配下の
   item の class が videoItem であること (§4 の band
   誤認防止の前提)。録画後の再 dump で確認する。
-- originalRes / mobileRes の既存振り分け規則が
-  XA401 の res 3 種に合うか (Phase 2 で確定)。
+- チャンネル item がルート直下に並ぶ形状・band が
+  2 階層以上深い形状の汎用機 (未実測。§4)。
 - SRM ストアの機器別キーが nasne 分と衝突しないか
   (Phase 3 で確認)。
 - XA401 以外の汎用機 (DIGA 等の DMS) の band 構造。
