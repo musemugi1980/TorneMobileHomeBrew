@@ -160,11 +160,79 @@ final selectedPixelaProvider = Provider<RegisteredPixela?>((ref) {
   return registrations.first;
 });
 
+/// The persisted generic DTCP-IP registration list, loaded from
+/// the store.
+class GenericDtcpRegistrationsNotifier
+    extends AsyncNotifier<List<RegisteredGenericDtcp>> {
+  @override
+  Future<List<RegisteredGenericDtcp>> build() =>
+      ref.watch(genericDtcpRegistrationStoreProvider).loadAll();
+
+  Future<void> add(RegisteredGenericDtcp registration) async {
+    await ref.read(genericDtcpRegistrationStoreProvider).save(registration);
+    ref.invalidateSelf();
+    await future;
+  }
+
+  Future<void> remove(String udn) async {
+    await ref.read(genericDtcpRegistrationStoreProvider).remove(udn);
+    ref.invalidateSelf();
+    await future;
+  }
+}
+
+final genericDtcpRegistrationsProvider = AsyncNotifierProvider<
+    GenericDtcpRegistrationsNotifier,
+    List<RegisteredGenericDtcp>>(GenericDtcpRegistrationsNotifier.new);
+
+/// Host of the selected generic DTCP-IP device. Independent of
+/// the nasne and PIXELA selections; persisted in the key-value
+/// store under its own key.
+class SelectedGenericDtcpHostNotifier extends Notifier<String?> {
+  static const _key = 'selected_generic_dtcp_host';
+
+  @override
+  String? build() {
+    final store = ref.watch(keyValueStoreProvider);
+    Future.microtask(() async {
+      final value = await store.read(_key);
+      if (value != null && state == null) state = value;
+    });
+    return null;
+  }
+
+  Future<void> select(String? host) async {
+    state = host;
+    final store = ref.read(keyValueStoreProvider);
+    if (host == null) {
+      await store.delete(_key);
+    } else {
+      await store.write(_key, host);
+    }
+  }
+}
+
+final selectedGenericDtcpHostProvider =
+    NotifierProvider<SelectedGenericDtcpHostNotifier, String?>(
+  SelectedGenericDtcpHostNotifier.new,
+);
+
+/// The generic DTCP-IP registration the UI currently operates on.
+final selectedGenericDtcpProvider = Provider<RegisteredGenericDtcp?>((ref) {
+  final registrations = ref.watch(genericDtcpRegistrationsProvider).value;
+  if (registrations == null || registrations.isEmpty) return null;
+  final host = ref.watch(selectedGenericDtcpHostProvider);
+  for (final r in registrations) {
+    if (r.host == host) return r;
+  }
+  return registrations.first;
+});
+
 /// Which kind of device the unified selection points at
 /// (design section 8.2). Persisted under its own key; the
 /// per-kind host selections stay in their own keys, so the
 /// kind is the only new state the unification adds.
-enum SelectedDeviceKind { nasne, pixela }
+enum SelectedDeviceKind { nasne, pixela, genericDtcp }
 
 class SelectedDeviceKindNotifier extends Notifier<SelectedDeviceKind> {
   static const _key = 'selected_device_kind';
@@ -180,8 +248,11 @@ class SelectedDeviceKindNotifier extends Notifier<SelectedDeviceKind> {
     final store = ref.watch(keyValueStoreProvider);
     Future.microtask(() async {
       final value = await store.read(_key);
-      if (!_selectionMade && value == 'pixela') {
-        state = SelectedDeviceKind.pixela;
+      if (_selectionMade || value == null) return;
+      for (final kind in SelectedDeviceKind.values) {
+        if (kind != SelectedDeviceKind.nasne && kind.name == value) {
+          state = kind;
+        }
       }
     });
     return SelectedDeviceKind.nasne;
@@ -217,28 +288,41 @@ final class SelectedPixelaDevice extends SelectedDevice {
   final RegisteredPixela registration;
 }
 
+final class SelectedGenericDtcpDevice extends SelectedDevice {
+  const SelectedGenericDtcpDevice(this.registration);
+
+  final RegisteredGenericDtcp registration;
+}
+
 /// Resolves the unified selection: the selected kind's device
-/// when that kind has one registered, the other kind's device
+/// when that kind has one registered, another kind's device
 /// otherwise (the same first-registration fallback the
 /// per-kind selections use), null when nothing is registered.
+/// Fallback order after the selected kind is nasne, PIXELA,
+/// generic DTCP-IP.
 final selectedDeviceProvider = Provider<SelectedDevice?>((ref) {
   final kind = ref.watch(selectedDeviceKindProvider);
   final nasne = ref.watch(selectedRegistrationProvider);
   final pixela = ref.watch(selectedPixelaProvider);
-  return switch (kind) {
-    SelectedDeviceKind.pixela =>
-      pixela != null
-          ? SelectedPixelaDevice(pixela)
-          : nasne != null
-              ? SelectedNasneDevice(nasne)
-              : null,
-    SelectedDeviceKind.nasne =>
-      nasne != null
-          ? SelectedNasneDevice(nasne)
-          : pixela != null
-              ? SelectedPixelaDevice(pixela)
-              : null,
-  };
+  final generic = ref.watch(selectedGenericDtcpProvider);
+  SelectedDevice? wrap(SelectedDeviceKind k) => switch (k) {
+        SelectedDeviceKind.nasne =>
+          nasne != null ? SelectedNasneDevice(nasne) : null,
+        SelectedDeviceKind.pixela =>
+          pixela != null ? SelectedPixelaDevice(pixela) : null,
+        SelectedDeviceKind.genericDtcp =>
+          generic != null ? SelectedGenericDtcpDevice(generic) : null,
+      };
+  for (final k in [
+    kind,
+    SelectedDeviceKind.nasne,
+    SelectedDeviceKind.pixela,
+    SelectedDeviceKind.genericDtcp,
+  ]) {
+    final device = wrap(k);
+    if (device != null) return device;
+  }
+  return null;
 });
 
 /// The registration the UI currently operates on.

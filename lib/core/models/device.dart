@@ -31,6 +31,12 @@ class UpnpServiceInfo {
 const String pixelaAirTunerControlServiceType =
     'urn:schemas-pixela.jp:service:X_AirTunerControl:1';
 
+/// serviceType URN of the standard UPnP ContentDirectory service.
+/// Its presence is what makes a media server a candidate generic
+/// DTCP-IP device (docs/generic-dtcp-live-design.md section 2).
+const String contentDirectoryServiceType =
+    'urn:schemas-upnp-org:service:ContentDirectory:1';
+
 class NasneDevice {
   const NasneDevice({
     required this.host,
@@ -64,6 +70,17 @@ class NasneDevice {
   /// A PIXELA tuner is identified by the X_AirTunerControl
   /// service, not by a modelName list (design section 2.1).
   bool get isPixela => services.containsKey(pixelaAirTunerControlServiceType);
+
+  /// A generic DTCP-IP device: a media server that is neither a
+  /// nasne nor a PIXELA tuner but does expose a ContentDirectory
+  /// (docs/generic-dtcp-live-design.md section 2). This is only
+  /// the discovery filter; registration additionally proves a
+  /// live band exists, so an unrelated media server (a PC share
+  /// and the like) never becomes a registration.
+  bool get isGenericDtcp =>
+      !isNasne &&
+      !isPixela &&
+      services.containsKey(contentDirectoryServiceType);
 
   Uri? controlUrl(String serviceType) => services[serviceType]?.controlUrl;
 
@@ -195,6 +212,73 @@ class RegisteredPixela {
       friendlyName:
           optString(json, 'friendlyName') ?? 'PIXELA Digital TV Tuner',
       modelName: optString(json, 'modelName') ?? '',
+      serialNumber: optString(json, 'serialNumber'),
+      registeredAt: switch (optString(json, 'registeredAt')) {
+        null => null,
+        final s => DateTime.tryParse(s),
+      },
+    );
+  }
+}
+
+/// A registered generic DTCP-IP device: what the app persists
+/// after the live-band Browse check succeeds
+/// (docs/generic-dtcp-live-design.md sections 2 / 3). Holds no
+/// secrets.
+///
+/// Unlike the PIXELA record, this one also persists the
+/// description URL: a generic media-server stack has no single
+/// measured description path (the XA401's description carries
+/// no URLBase and only relative control URLs, measured
+/// 2026-12-10), so the URL captured from the SSDP LOCATION at
+/// discovery time is the only reliable way back to the device
+/// for re-verification and, later, browsing and playback.
+class RegisteredGenericDtcp {
+  const RegisteredGenericDtcp({
+    required this.host,
+    required this.udn,
+    required this.friendlyName,
+    required this.modelName,
+    required this.manufacturer,
+    required this.descriptionUrl,
+    this.serialNumber,
+    this.registeredAt,
+  });
+
+  final String host;
+  final String udn;
+  final String friendlyName;
+  final String modelName;
+  final String manufacturer;
+
+  /// The device description URL as discovered (SSDP LOCATION)
+  /// or entered manually, kept verbatim.
+  final String descriptionUrl;
+
+  final String? serialNumber;
+  final DateTime? registeredAt;
+
+  Map<String, dynamic> toJson() => {
+        'host': host,
+        'udn': udn,
+        'friendlyName': friendlyName,
+        'modelName': modelName,
+        'manufacturer': manufacturer,
+        'descriptionUrl': descriptionUrl,
+        if (serialNumber != null) 'serialNumber': serialNumber,
+        if (registeredAt != null)
+          'registeredAt': registeredAt!.toIso8601String(),
+      };
+
+  factory RegisteredGenericDtcp.fromJson(Map<String, dynamic> json) {
+    return RegisteredGenericDtcp(
+      host: reqString(json, 'host', 'store:RegisteredGenericDtcp'),
+      udn: optString(json, 'udn') ?? '',
+      friendlyName: optString(json, 'friendlyName') ?? '',
+      modelName: optString(json, 'modelName') ?? '',
+      manufacturer: optString(json, 'manufacturer') ?? '',
+      descriptionUrl:
+          reqString(json, 'descriptionUrl', 'store:RegisteredGenericDtcp'),
       serialNumber: optString(json, 'serialNumber'),
       registeredAt: switch (optString(json, 'registeredAt')) {
         null => null,

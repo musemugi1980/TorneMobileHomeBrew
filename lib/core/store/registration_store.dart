@@ -251,6 +251,107 @@ class JsonFilePixelaRegistrationStore implements PixelaRegistrationStore {
       });
 }
 
+/// Stores the user's registered generic DTCP-IP devices.
+///
+/// Keyed by UDN like the PIXELA store, for the same reason:
+/// re-registering the same unit after a DHCP change updates its
+/// host instead of duplicating the record
+/// (docs/generic-dtcp-live-design.md section 3). Records without
+/// a UDN fall back to the host as the key.
+abstract interface class GenericDtcpRegistrationStore {
+  Future<List<RegisteredGenericDtcp>> loadAll();
+
+  /// Inserts or replaces the registration for the record's UDN.
+  Future<void> save(RegisteredGenericDtcp device);
+
+  Future<void> remove(String udn);
+}
+
+String _genericDtcpKey(RegisteredGenericDtcp device) =>
+    device.udn.isNotEmpty ? device.udn : device.host;
+
+class InMemoryGenericDtcpRegistrationStore
+    implements GenericDtcpRegistrationStore {
+  InMemoryGenericDtcpRegistrationStore(
+      [Iterable<RegisteredGenericDtcp>? initial])
+      : _byKey = {
+          for (final d in initial ?? const <RegisteredGenericDtcp>[])
+            _genericDtcpKey(d): d,
+        };
+
+  final Map<String, RegisteredGenericDtcp> _byKey;
+
+  @override
+  Future<List<RegisteredGenericDtcp>> loadAll() async =>
+      List.unmodifiable(_byKey.values);
+
+  @override
+  Future<void> save(RegisteredGenericDtcp device) async {
+    _byKey[_genericDtcpKey(device)] = device;
+  }
+
+  @override
+  Future<void> remove(String udn) async {
+    _byKey.remove(udn);
+  }
+}
+
+/// JSON-file backed generic DTCP-IP registration store; same
+/// atomic-write and corrupt-file discipline as
+/// [JsonFileRegistrationStore].
+class JsonFileGenericDtcpRegistrationStore
+    implements GenericDtcpRegistrationStore {
+  JsonFileGenericDtcpRegistrationStore(this.file);
+
+  final File file;
+  final _OperationQueue _queue = _OperationQueue();
+
+  Future<List<RegisteredGenericDtcp>> _readRaw() async {
+    final source = await _readableSource(file);
+    if (source == null) return [];
+    try {
+      final decoded = jsonDecode(await source.readAsString());
+      if (decoded is! List) {
+        await _preserveCorruptFile(source);
+        return [];
+      }
+      return [
+        for (final e in decoded)
+          if (e is Map)
+            RegisteredGenericDtcp.fromJson(e.cast<String, dynamic>()),
+      ];
+    } on FormatException {
+      await _preserveCorruptFile(source);
+      return [];
+    }
+  }
+
+  Future<void> _writeRaw(List<RegisteredGenericDtcp> devices) =>
+      _writeFileAtomically(
+        file,
+        jsonEncode([for (final d in devices) d.toJson()]),
+      );
+
+  @override
+  Future<List<RegisteredGenericDtcp>> loadAll() => _queue.run(_readRaw);
+
+  @override
+  Future<void> save(RegisteredGenericDtcp device) => _queue.run(() async {
+        final devices = await _readRaw();
+        devices
+            .removeWhere((d) => _genericDtcpKey(d) == _genericDtcpKey(device));
+        devices.add(device);
+        await _writeRaw(devices);
+      });
+
+  @override
+  Future<void> remove(String udn) => _queue.run(() async {
+        final devices = await _readRaw();
+        devices.removeWhere((d) => _genericDtcpKey(d) == udn || d.udn == udn);
+        await _writeRaw(devices);
+      });
+}
+
 /// Minimal string key-value persistence used for caches.
 abstract interface class KeyValueStore {
   Future<String?> read(String key);

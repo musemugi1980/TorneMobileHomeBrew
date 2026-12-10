@@ -1,0 +1,24 @@
+ <DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:dlna="urn:schemas-dlna-org:metadata-1-0/" xmlns:arib="urn:schemas-arib-or-jp:elements-1-0/" xmlns:iptvf="urn:schemas-iptvf-or-jp:elements-1-0/" xmlns:jlabs="urn:schemas-jlabs-or-jp:metadata-1-0/" xmlns:xsrs="urn:schemas-xsrs-org:metadata-1-0/x_srs/" xmlns:dtcp="urn:schemas-dtcp-com:metadata-1-0/">
+  <container id="0/rec" parentID="0" restricted="1">
+   <dc:title>録画一覧</dc:title>
+   <upnp:class>object.container</upnp:class>
+  </container>
+  <container id="0/tb" parentID="0" restricted="1">
+   <arib:objectType>ARIB_TB</arib:objectType>
+   <dc:title>地上デジタル</dc:title>
+   <upnp:class>object.container</upnp:class>
+   <dlna:containerType>Tuner_1_0</dlna:containerType>
+  </container>
+  <container id="0/bs" parentID="0" restricted="1">
+   <arib:objectType>ARIB_BS</arib:objectType>
+   <dc:title>ＢＳデジタル</dc:title>
+   <upnp:class>object.container</upnp:class>
+   <dlna:containerType>Tuner_1_0</dlna:containerType>
+  </container>
+  <container id="0/remux" parentID="0" restricted="1">
+   <arib:objectType>CATV_CB</arib:objectType>
+   <dc:title>ＣＡＴＶ</dc:title>
+   <upnp:class>object.container</upnp:class>
+   <dlna:containerType>Tuner_1_0</dlna:containerType>
+  </container>
+ </DIDL-Lite>
