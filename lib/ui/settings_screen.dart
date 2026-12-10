@@ -21,6 +21,7 @@ import '../core/core.dart';
 import 'antenna_monitor_screen.dart';
 import 'app_icon_screen.dart';
 import 'dtcp_credential_screen.dart';
+import 'generic_dtcp_device_screen.dart';
 import 'pixela_credential_screen.dart';
 import 'pixela_device_screen.dart';
 import 'epg_hidden_genres_screen.dart';
@@ -51,6 +52,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   String? _pixelaSearchError;
   bool _registeringPixela = false;
   final _manualPixelaHost = TextEditingController();
+  bool _searchingGeneric = false;
+  List<NasneDevice>? _foundGeneric;
+  String? _genericSearchError;
+  bool _registeringGeneric = false;
+  final _manualGenericUrl = TextEditingController();
   bool _sharingLogs = false;
   bool _openingLogFolder = false;
   bool _exportingLogs = false;
@@ -60,6 +66,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   void dispose() {
     _manualHost.dispose();
     _manualPixelaHost.dispose();
+    _manualGenericUrl.dispose();
     super.dispose();
   }
 
@@ -68,6 +75,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final registrations = ref.watch(registrationsProvider);
     final selected = ref.watch(selectedRegistrationProvider);
     final pixelaRegistrations = ref.watch(pixelaRegistrationsProvider);
+    final genericRegistrations = ref.watch(genericDtcpRegistrationsProvider);
     // The one device every tab operates on (design section
     // 8.3): the registration rows of both kinds share this
     // single radio selection.
@@ -77,6 +85,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         selectedDevice.registration.host == reg.host;
     bool isSelectedPixela(RegisteredPixela reg) =>
         selectedDevice is SelectedPixelaDevice &&
+        selectedDevice.registration.host == reg.host;
+    bool isSelectedGeneric(RegisteredGenericDtcp reg) =>
+        selectedDevice is SelectedGenericDtcpDevice &&
         selectedDevice.registration.host == reg.host;
     final debugSettings = ref.watch(debugSettingsProvider);
     final storeDir = ref.watch(storeDirectoryProvider);
@@ -196,8 +207,61 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               ],
             ),
           ),
+          // The generic DTCP-IP rows continue the same list:
+          // one radio selection across all three kinds.
+          // Discovery and manual registration stay in the
+          // DTCP-IP section below.
+          genericRegistrations.when(
+            loading: () => const SizedBox.shrink(),
+            error: (e, _) => Padding(
+              padding: const EdgeInsets.all(16),
+              child: Text(userMessageForError(e)),
+            ),
+            data: (list) => Column(
+              children: [
+                for (final reg in list)
+                  ListTile(
+                    onTap: isSelectedGeneric(reg)
+                        ? null
+                        : () => _onGenericRegistrationAction('select', reg),
+                    leading: Icon(
+                      isSelectedGeneric(reg)
+                          ? Icons.radio_button_checked
+                          : Icons.radio_button_unchecked,
+                    ),
+                    title: Text(reg.friendlyName),
+                    subtitle: Text('${reg.host}\n${reg.modelName}'),
+                    isThreeLine: true,
+                    trailing: PopupMenuButton<String>(
+                      onSelected: (action) =>
+                          _onGenericRegistrationAction(action, reg),
+                      itemBuilder: (context) => [
+                        const PopupMenuItem(
+                          value: 'detail',
+                          child: Text('詳細'),
+                        ),
+                        if (!isSelectedGeneric(reg))
+                          const PopupMenuItem(
+                            value: 'select',
+                            child: Text('この機器を使う'),
+                          ),
+                        const PopupMenuItem(
+                          value: 'verify',
+                          child: Text('登録を検証'),
+                        ),
+                        const PopupMenuItem(
+                          value: 'remove',
+                          child: Text('登録を解除'),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          ),
           if ((registrations.value?.isEmpty ?? false) &&
-              (pixelaRegistrations.value?.isEmpty ?? false))
+              (pixelaRegistrations.value?.isEmpty ?? false) &&
+              (genericRegistrations.value?.isEmpty ?? false))
             const Padding(
               padding: EdgeInsets.all(16),
               child: Text('登録済みのデバイスはありません。下の「探す」か手動登録で追加してください。'),
@@ -489,6 +553,74 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               MaterialPageRoute<void>(
                 builder: (_) => const PixelaCredentialScreen(),
               ),
+            ),
+          ),
+          const Divider(),
+          _sectionTitle(context, 'DTCP-IP 機器'),
+          // Generic DTCP-IP media servers (docs/
+          // generic-dtcp-live-design.md section 6): live
+          // viewing only. The registration list itself is in
+          // the unified 登録済みデバイス section at the top;
+          // discovery and manual registration live here. The
+          // DTCP-IP credentials are the shared pair from the
+          // 録画再生 (DTCP-IP) section above.
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                FilledButton.icon(
+                  onPressed: _searchingGeneric ? null : _discoverGeneric,
+                  icon: const Icon(Icons.search),
+                  label: Text(
+                      _searchingGeneric ? '検索中…' : 'LAN 内の DTCP-IP 機器を探す'),
+                ),
+                if (_genericSearchError != null) ...[
+                  const SizedBox(height: 8),
+                  Text(_genericSearchError!),
+                ],
+                if (_foundGeneric != null) ...[
+                  const SizedBox(height: 8),
+                  if (_foundGeneric!.isEmpty)
+                    const Text('見つかりませんでした。')
+                  else
+                    for (final device in _foundGeneric!)
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: const Icon(Icons.tv_outlined),
+                        title: Text(device.friendlyName),
+                        subtitle: Text('${device.host}\n${device.modelName}'),
+                        isThreeLine: true,
+                        trailing: FilledButton.tonal(
+                          onPressed: _registeringGeneric
+                              ? null
+                              : () => _registerGenericDevice(device),
+                          child: const Text('登録'),
+                        ),
+                      ),
+                ],
+                const SizedBox(height: 16),
+                AppTextField(
+                  controller: _manualGenericUrl,
+                  decoration: const InputDecoration(
+                    labelText: '手動登録 (機器の説明 URL)',
+                    hintText: 'http://192.168.11.20:55200/description.xml',
+                  ),
+                  keyboardType: TextInputType.url,
+                  textInputAction: TextInputAction.done,
+                  onSubmitted: (_) => FocusScope.of(context).unfocus(),
+                ),
+                const SizedBox(height: 8),
+                FilledButton.icon(
+                  onPressed: _registeringGeneric ? null : _registerGenericManual,
+                  icon: const Icon(Icons.add),
+                  label: const Text('登録'),
+                ),
+                const SizedBox(height: 8),
+                const Text(
+                  'ライブ視聴には「録画再生 (DTCP-IP)」の DTCP-IP 資格情報を使います。',
+                ),
+              ],
             ),
           ),
           const Divider(),
@@ -936,6 +1068,131 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             .remove(reg.udn.isNotEmpty ? reg.udn : reg.host);
         if (ref.read(selectedPixelaHostProvider) == reg.host) {
           await ref.read(selectedPixelaHostProvider.notifier).select(null);
+        }
+        if (!mounted) return;
+        showSnack(context, '登録を解除しました');
+    }
+  }
+
+  Future<void> _discoverGeneric() async {
+    setState(() {
+      _searchingGeneric = true;
+      _genericSearchError = null;
+    });
+    try {
+      final found =
+          await ref.read(genericDtcpDiscoveryServiceProvider).discoverGeneric();
+      if (!mounted) return;
+      setState(() {
+        _searchingGeneric = false;
+        _foundGeneric = found;
+      });
+    } on NasneError catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _searchingGeneric = false;
+        _genericSearchError = userMessageForError(e);
+      });
+    }
+  }
+
+  Future<void> _registerGenericDevice(NasneDevice device) async {
+    setState(() => _registeringGeneric = true);
+    try {
+      final registration = await ref
+          .read(genericDtcpRegistrationServiceProvider)
+          .register(device);
+      await ref.read(genericDtcpRegistrationsProvider.notifier).add(registration);
+      await ref
+          .read(selectedGenericDtcpHostProvider.notifier)
+          .select(registration.host);
+      await ref
+          .read(selectedDeviceKindProvider.notifier)
+          .select(SelectedDeviceKind.genericDtcp);
+      if (!mounted) return;
+      showSnack(context, '登録しました: ${registration.host}');
+    } on NasneError catch (e) {
+      if (!mounted) return;
+      showSnack(context, userMessageForError(e));
+    } finally {
+      if (mounted) setState(() => _registeringGeneric = false);
+    }
+  }
+
+  Future<void> _registerGenericManual() async {
+    FocusScope.of(context).unfocus();
+    final input = _manualGenericUrl.text.trim();
+    if (input.isEmpty) {
+      showSnack(context, '機器の説明 URL を入力してください');
+      return;
+    }
+    // A generic stack has no fixed description path, so the
+    // manual form takes the description URL itself; a bare
+    // scheme is the only part filled in when omitted.
+    final url = input.contains('://') ? input : 'http://$input';
+    final location = Uri.tryParse(url);
+    if (location == null || location.host.isEmpty) {
+      showSnack(context, 'URL の形式が正しくありません');
+      return;
+    }
+    setState(() => _registeringGeneric = true);
+    try {
+      final device = await ref
+          .read(genericDtcpDiscoveryServiceProvider)
+          .describe(location);
+      if (!mounted) return;
+      setState(() => _registeringGeneric = false);
+      await _registerGenericDevice(device);
+    } on NasneError catch (e) {
+      if (!mounted) return;
+      setState(() => _registeringGeneric = false);
+      showSnack(context, userMessageForError(e));
+    }
+  }
+
+  Future<void> _onGenericRegistrationAction(
+      String action, RegisteredGenericDtcp reg) async {
+    switch (action) {
+      case 'detail':
+        await Navigator.push(
+          context,
+          MaterialPageRoute<void>(
+            builder: (_) => GenericDtcpDeviceScreen(registration: reg),
+          ),
+        );
+      case 'select':
+        await ref
+            .read(selectedGenericDtcpHostProvider.notifier)
+            .select(reg.host);
+        await ref
+            .read(selectedDeviceKindProvider.notifier)
+            .select(SelectedDeviceKind.genericDtcp);
+      case 'verify':
+        try {
+          final ok =
+              await ref.read(genericDtcpRegistrationServiceProvider).verify(reg);
+          if (!mounted) return;
+          showSnack(
+            context,
+            ok ? '検証 OK: ${reg.host}' : '検証に失敗しました: ${reg.host}',
+          );
+        } on NasneError catch (e) {
+          if (!mounted) return;
+          showSnack(context, userMessageForError(e));
+        }
+      case 'remove':
+        final ok = await confirmDialog(
+          context,
+          title: '登録を解除',
+          message: '${reg.friendlyName} (${reg.host}) の登録を解除しますか？',
+          confirmLabel: '解除',
+        );
+        if (!ok) return;
+        await ref
+            .read(genericDtcpRegistrationsProvider.notifier)
+            .remove(reg.udn.isNotEmpty ? reg.udn : reg.host);
+        if (ref.read(selectedGenericDtcpHostProvider) == reg.host) {
+          await ref.read(selectedGenericDtcpHostProvider.notifier).select(null);
         }
         if (!mounted) return;
         showSnack(context, '登録を解除しました');

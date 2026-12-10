@@ -75,6 +75,24 @@ class _LiveScreenState extends ConsumerState<LiveScreen> {
         body: PixelaLiveBody(registration: pixela),
       );
     }
+    // Generic DTCP-IP live viewing lands in phase 3 of
+    // docs/generic-dtcp-live-design.md; until then the tab
+    // names the selected device instead of falling through to
+    // the no-device view.
+    if (device is SelectedGenericDtcpDevice) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('TV視聴')),
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Text(
+              '${device.registration.friendlyName} のライブ視聴は準備中です',
+              textAlign: TextAlign.center,
+            ),
+          ),
+        ),
+      );
+    }
     final reg = switch (device) {
       SelectedNasneDevice(:final registration) => registration,
       _ => null,
