@@ -28,6 +28,7 @@ import 'epg_reserved.dart';
 import 'epg_subchannel_visibility.dart';
 import 'epg_title_badges.dart';
 import 'format.dart';
+import 'generic_live_screen.dart';
 import 'live_channel_common.dart';
 import 'live_diagnostics.dart';
 import 'pixela_live_screen.dart';
@@ -75,22 +76,24 @@ class _LiveScreenState extends ConsumerState<LiveScreen> {
         body: PixelaLiveBody(registration: pixela),
       );
     }
-    // Generic DTCP-IP live viewing lands in phase 3 of
-    // docs/generic-dtcp-live-design.md; until then the tab
-    // names the selected device instead of falling through to
-    // the no-device view.
+    // A selected generic DTCP-IP device gets its channel
+    // list in this same frame (docs/generic-dtcp-live-design.md
+    // section 6).
     if (device is SelectedGenericDtcpDevice) {
+      final generic = device.registration;
       return Scaffold(
-        appBar: AppBar(title: const Text('TV視聴')),
-        body: Center(
-          child: Padding(
-            padding: const EdgeInsets.all(24),
-            child: Text(
-              '${device.registration.friendlyName} のライブ視聴は準備中です',
-              textAlign: TextAlign.center,
+        appBar: AppBar(
+          title: const Text('TV視聴'),
+          actions: [
+            IconButton(
+              icon: const Icon(Icons.refresh),
+              tooltip: '更新',
+              onPressed: () =>
+                  ref.invalidate(genericLiveChannelsProvider(generic)),
             ),
-          ),
+          ],
         ),
+        body: GenericLiveBody(registration: generic),
       );
     }
     final reg = switch (device) {
