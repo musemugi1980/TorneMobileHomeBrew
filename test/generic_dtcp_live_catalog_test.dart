@@ -298,6 +298,88 @@ void main() {
     });
   });
 
+  group('hasLiveBand (the registration proof)', () {
+    DlnaMetadataService metadata(MockClient client) => DlnaMetadataService(
+          soap: SoapTransport(client: client),
+          controlUrl: Uri.parse('http://192.0.2.30/cds'),
+        );
+
+    MockClient clientFor(
+      Map<String, String> pages, {
+      required List<String> requested,
+      required List<String> counts,
+    }) =>
+        MockClient((req) async {
+          final objectId = RegExp(r'<ObjectID>([^<]*)</ObjectID>')
+              .firstMatch(req.body)
+              ?.group(1);
+          requested.add(objectId ?? '');
+          counts.add(RegExp(r'<RequestedCount>([^<]*)</RequestedCount>')
+                  .firstMatch(req.body)
+                  ?.group(1) ??
+              '');
+          final didl = pages[objectId] ?? _didl('');
+          final doc = parseDidl(didl, 'test');
+          return http.Response(
+            _browseResponse(didl,
+                totalMatches: doc.containers.length + doc.items.length),
+            200,
+            headers: {'content-type': 'text/xml; charset=utf-8'},
+          );
+        });
+
+    test('stops at the first band, reading first pages only', () async {
+      final requested = <String>[];
+      final counts = <String>[];
+      final client = clientFor(
+        {
+          '0': _fixture('didl_xa401_root.xml'),
+          '0/tb': _fixture('didl_xa401_tb.xml'),
+        },
+        requested: requested,
+        counts: counts,
+      );
+      expect(await hasLiveBand(metadata(client)), isTrue);
+      // Root, then the level-1 containers in listed order up
+      // to the terrestrial band; BS / remux are never read.
+      expect(requested, ['0', '0/rec', '0/tb']);
+      expect(counts, everyElement('500'));
+    });
+
+    test('reaches the REGZA band without walking the whole tree',
+        () async {
+      final requested = <String>[];
+      final counts = <String>[];
+      final client = clientFor(
+        {
+          '0': _fixture('didl_dbrt1007_root.xml'),
+          'root/video/': _fixture('didl_dbrt1007_video.xml'),
+          'root/video/RD_00020000/': _fixture('didl_dbrt1007_hdd.xml'),
+          'root/video/LIVE_TUNER/':
+              _fixture('didl_dbrt1007_live_tuner.xml'),
+          'root/video/LIVE_TUNER/TB/': _fixture('didl_dbrt1007_tb.xml'),
+        },
+        requested: requested,
+        counts: counts,
+      );
+      expect(await hasLiveBand(metadata(client)), isTrue);
+      expect(requested.last, 'root/video/LIVE_TUNER/TB/');
+      expect(requested.length, lessThanOrEqualTo(10));
+      expect(requested, isNot(contains('root/video/LIVE_TUNER/BS/')));
+    });
+
+    test('false when no band exists', () async {
+      final requested = <String>[];
+      final counts = <String>[];
+      final client = clientFor(
+        {'0': _fixture('didl_xa401_root.xml')},
+        requested: requested,
+        counts: counts,
+      );
+      expect(await hasLiveBand(metadata(client)), isFalse);
+    });
+  });
+
   group('res selection with vendor mobile variants', () {
     TitleRes res(String? quality) => TitleRes(
           url: quality == null

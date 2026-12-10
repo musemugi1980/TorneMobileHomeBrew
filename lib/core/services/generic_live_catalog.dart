@@ -11,9 +11,12 @@
 /// channels is a band and is not descended into, so the walk
 /// stays on the live side of the tree — the recordings
 /// library that shares it is never entered beyond the depth
-/// bound. The walk is the one definition of "live band" for
-/// this device kind: the registration proof and the catalog
-/// both read it.
+/// bound. Both readers share the band definition and the
+/// bounds: the catalog walks fully ([browseLiveBands]), the
+/// registration proof takes the fast variant ([hasLiveBand] —
+/// first page per container, stop at the first band), because
+/// proving existence must not wait on a recorder's whole
+/// library tree.
 library;
 
 import '../errors.dart';
@@ -82,6 +85,49 @@ Future<List<LiveBand>> browseLiveBands(
     level = next;
   }
   return bands;
+}
+
+/// The registration proof's walk: breadth-first like
+/// [browseLiveBands] over the same bounds, but reads only
+/// the first page of each container and returns as soon as
+/// one band is found. The full walk proved far too slow on
+/// the real DBR-T1007 (its level-3 containers include the
+/// recordings library and the computed genre views; the
+/// registration button stayed disabled for the whole walk,
+/// field report 2026-12-10), while the proof answers in
+/// about ten Browse calls. The trade-off: a branch whose
+/// child containers appear only beyond a container's first
+/// page is missed — the measured devices list a handful of
+/// containers per level, far under one page.
+Future<bool> hasLiveBand(
+  DlnaMetadataService metadata, {
+  String rootId = '0',
+}) async {
+  var browses = 0;
+  Future<DidlDocument?> browse(String id) async {
+    if (browses >= genericLiveBandMaxBrowses) return null;
+    browses++;
+    return metadata.browsePage(id);
+  }
+
+  final root = await browse(rootId);
+  if (root == null) return false;
+  var level = root.containers;
+  for (
+    var depth = 1;
+    level.isNotEmpty && depth <= genericLiveBandMaxDepth;
+    depth++
+  ) {
+    final next = <DidlContainer>[];
+    for (final container in level) {
+      final doc = await browse(container.id);
+      if (doc == null) return false;
+      if (doc.items.any(isLiveChannelItem)) return true;
+      if (depth < genericLiveBandMaxDepth) next.addAll(doc.containers);
+    }
+    level = next;
+  }
+  return false;
 }
 
 /// LiveCatalogService implementation for generic DTCP-IP

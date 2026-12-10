@@ -2,9 +2,10 @@
 /// (docs/generic-dtcp-live-design.md sections 2 / 3).
 ///
 /// Registration proof is the read-only ContentDirectory band
-/// walk (browseLiveBands, the same walk the live catalog
-/// reads): at least one live band must exist. Nothing on the
-/// device changes, and the persisted record holds no secrets.
+/// walk's fast variant (hasLiveBand: first page per
+/// container, stop at the first band): at least one live
+/// band must exist. Nothing on the device changes, and the
+/// persisted record holds no secrets.
 library;
 
 import 'package:http/http.dart' as http;
@@ -29,8 +30,8 @@ class BrowseGenericDtcpRegistrationService
   final SoapTransport _soap;
   final GenericDtcpDiscoveryService _describer;
 
-  /// The live-band proof: the shared band walk finds at
-  /// least one band on this device.
+  /// The live-band proof: the fast band walk finds at least
+  /// one band on this device.
   Future<bool> _hasLiveBand(NasneDevice device) async {
     final cdsUrl = device.controlUrl(contentDirectoryServiceType);
     if (cdsUrl == null) {
@@ -40,7 +41,7 @@ class BrowseGenericDtcpRegistrationService
       );
     }
     final metadata = DlnaMetadataService(soap: _soap, controlUrl: cdsUrl);
-    return (await browseLiveBands(metadata)).isNotEmpty;
+    return hasLiveBand(metadata);
   }
 
   @override

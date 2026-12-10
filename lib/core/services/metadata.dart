@@ -65,6 +65,36 @@ class DlnaMetadataService {
     );
     return DidlDocument(containers: containers, items: items);
   }
+
+  /// One Browse page with an explicit [requestedCount],
+  /// without the page loop of [browse]: for existence checks
+  /// that only need a container's first entries (the generic
+  /// band proof, generic_live_catalog.dart). A device may
+  /// still cap the page below [requestedCount]; callers that
+  /// need the complete listing use [browse].
+  Future<DidlDocument> browsePage(
+    String objectId, {
+    int requestedCount = 500,
+  }) async {
+    final resp = await _soap.call(
+      controlUrl: _controlUrl,
+      serviceType: _serviceType,
+      action: 'Browse',
+      args: {
+        'ObjectID': objectId,
+        'BrowseFlag': 'BrowseDirectChildren',
+        'Filter': '*',
+        'StartingIndex': '0',
+        'RequestedCount': '$requestedCount',
+        'SortCriteria': '',
+      },
+    );
+    final result = resp.result;
+    if (result == null) {
+      throw NasneError.parse('soap:Browse', cause: 'missing Result');
+    }
+    return parseDidl(result, 'soap:Browse');
+  }
 }
 
 /// The app's MetadataService: Browse via DLNA, EPG via WebAPI.
