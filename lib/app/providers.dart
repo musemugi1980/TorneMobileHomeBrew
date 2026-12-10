@@ -171,6 +171,17 @@ final genericDtcpRegistrationStoreProvider =
   (ref) => InMemoryGenericDtcpRegistrationStore(),
 );
 
+/// The generic DTCP-IP live catalog for one registered device
+/// (docs/generic-dtcp-live-design.md section 4).
+final genericLiveCatalogProvider =
+    Provider.family<GenericLiveCatalogService, RegisteredGenericDtcp>(
+  (ref, registration) => GenericLiveCatalogService(
+    registration: registration,
+    discovery: ref.watch(genericDtcpDiscoveryServiceProvider),
+    soap: SoapTransport(client: ref.watch(httpClientProvider)),
+  ),
+);
+
 /// Pairing sessions live in secure storage (design section 3.2);
 /// there is no file-backed variant to override.
 final pairingSessionStoreProvider = Provider<PairingSessionStore>(

@@ -815,6 +815,14 @@ final pixelaLiveChannelsProvider =
           ref.watch(pixelaLiveCatalogProvider(reg)).listLiveChannels(),
     );
 
+/// A generic DTCP-IP device's live bands and channels
+/// (docs/generic-dtcp-live-design.md section 4).
+final genericLiveChannelsProvider =
+    FutureProvider.family<List<LiveBand>, RegisteredGenericDtcp>(
+      (ref, reg) =>
+          ref.watch(genericLiveCatalogProvider(reg)).listLiveChannels(),
+    );
+
 /// A PIXELA tuner's programme guide (design section 9): the
 /// per-TS EPG databases converted to the shared guide model.
 /// In-memory only; the screen's refresh action re-fetches.
