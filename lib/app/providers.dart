@@ -146,6 +146,42 @@ final pixelaRegistrationStoreProvider = Provider<PixelaRegistrationStore>(
   (ref) => InMemoryPixelaRegistrationStore(),
 );
 
+/// Generic DTCP-IP discovery (docs/generic-dtcp-live-design.md
+/// section 2): SSDP only — the subnet scans are nasne / PIXELA
+/// specific probes. On Android the search holds a
+/// WifiManager.MulticastLock, like the other SSDP searches.
+final genericDtcpDiscoveryServiceProvider =
+    Provider<GenericDtcpDiscoveryService>(
+  (ref) => SsdpDiscoveryService(
+    client: ref.watch(httpClientProvider),
+    lockGuard: MethodChannelMulticastLockGuard(),
+  ),
+);
+
+final genericDtcpRegistrationServiceProvider =
+    Provider<GenericDtcpRegistrationService>(
+  (ref) => BrowseGenericDtcpRegistrationService(
+      client: ref.watch(httpClientProvider)),
+);
+
+/// Defaults to in-memory; the app entry point overrides this with
+/// a file-backed store (app/bootstrap.dart).
+final genericDtcpRegistrationStoreProvider =
+    Provider<GenericDtcpRegistrationStore>(
+  (ref) => InMemoryGenericDtcpRegistrationStore(),
+);
+
+/// The generic DTCP-IP live catalog for one registered device
+/// (docs/generic-dtcp-live-design.md section 4).
+final genericLiveCatalogProvider =
+    Provider.family<GenericLiveCatalogService, RegisteredGenericDtcp>(
+  (ref, registration) => GenericLiveCatalogService(
+    registration: registration,
+    discovery: ref.watch(genericDtcpDiscoveryServiceProvider),
+    soap: SoapTransport(client: ref.watch(httpClientProvider)),
+  ),
+);
+
 /// Pairing sessions live in secure storage (design section 3.2);
 /// there is no file-backed variant to override.
 final pairingSessionStoreProvider = Provider<PairingSessionStore>(

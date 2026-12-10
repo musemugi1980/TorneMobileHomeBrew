@@ -12,6 +12,7 @@ import '../app/state.dart';
 import '../core/core.dart';
 import 'format.dart';
 import 'home_assistant_overlay.dart';
+import 'generic_dtcp_device_screen.dart';
 import 'pixela_device_screen.dart';
 import 'rec_ng_dismissal.dart';
 import 'tv_focus.dart';
@@ -55,6 +56,15 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       return Scaffold(
         appBar: AppBar(title: const Text('torne mobile HB')),
         body: PixelaHomeBody(registration: device.registration),
+      );
+    }
+    // A selected generic DTCP-IP device gets its own home too:
+    // the status list below is nasne WebAPI state it does not
+    // have (docs/generic-dtcp-live-design.md section 6).
+    if (device is SelectedGenericDtcpDevice) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('torne mobile HB')),
+        body: GenericDtcpHomeBody(registration: device.registration),
       );
     }
 

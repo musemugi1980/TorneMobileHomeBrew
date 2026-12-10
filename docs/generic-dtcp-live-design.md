@@ -1,0 +1,220 @@
+# 汎用 DTCP-IP 機器ライブ対応 設計書
+
+状態: 設計確定 (2026-12-10)。Phase 1 (識別・発見・登録)、
+Phase 2 (ライブカタログ)、Phase 3 (再生接続・ライブ画面)
+は同日実装済み (§7)。Phase 4 の実機検証も 2026-12-10 に
+完了: ユーザーが Windows ビルドで XA401 を登録し、
+ライブ視聴が成立したことを確認した。
+対象: DTCP-IP のライブ配信を持つ汎用 DLNA メディアサーバー
+(nasne でも PIXELA でもない機器)。
+実機検証の土台は J:COM LINK XA401 (KDDI、192.168.0.16) で、
+発見・チャンネル一覧・AKE・ライブ受信まで pydtcpip で
+成立確認済み (2026-12-10)。
+本書の値・手順はすべて実測ベースで、未実測のものは
+「未確定事項」に明記する。
+
+## 0. 前提と原則
+
+- ライブは標準 DTCP-IP。res は `application/x-dtcp1` で、
+  AKE の宛先は protocolInfo の DTCP1HOST / DTCP1PORT。
+  既存の DTCP-IP 経路 (Dart 移植済みの AKE と
+  DtcpPlaybackEngine) がそのまま使える見込みで、
+  独自形式だった PIXELA (atDRM) とは対照的。
+- 資格情報は既存の DTCP 資格情報 (credentials.env の
+  インポート) を共用する。新しい資格情報の種別は作らない。
+- 実装範囲は実機で実測できたものだけ (AGENTS.md §6)。
+  確定対象は当面 XA401 のみ。
+- nasne / PIXELA の既存機能・画面構成には手を入れない。
+  独立した機器種別として追加する。
+- 対象は同一 LAN 内でのライブ視聴のみ。外出先視聴は対象外。
+- **録画一覧・録画再生・予約・番組表は対象外**
+  (ライブ再生のみ、オーナー決定 2026-12-10)。
+  番組情報は DIDL が持つ現在番組まで。
+
+## 1. 実測 (XA401、2026-12-10)
+
+pydtcpip の dump (description.xml / SCPD / Browse 全応答) と
+stream 実測による。
+
+- description: manufacturer=KDDI / modelName=XA401 /
+  friendlyName=`J:COM LINK XA401_A4:DE:26:29:2E:54` /
+  UDN `uuid:7e0ee826-1cb4-11e2-8dfc-A4DE26292E54`。
+  DMS-1.50、`dlna:X_DLNACAP=dtcp-move`、
+  `dlpa:CAP=dtcp-plus:1.0,has-tuner:1.0`。
+  サービスは ContentDirectory:1 / ConnectionManager:1 /
+  X_DtcpPlus:1。
+- DMS の実装は DiXiM (デジオン) 系スタック
+  (URL が /UE/ /XD/ /UD/、dixim 名前空間)。
+- コンテナ木: ルート `0` の直下に `0/rec` (録画一覧) /
+  `0/tb` (地上デジタル) / `0/bs` (ＢＳデジタル) /
+  `0/remux` (ＣＡＴＶ)。チャンネル item の parentID が
+  band コンテナになる。nasne の `0/video/LiveTuner`
+  配下の木とは形が違う。件数は tb 29 / bs 25 / remux 25。
+- チャンネル item: id の例
+  `0/tb/ch?nid=7fe0_tsid=7fe0_svid=400` — パラメータの
+  区切りが `_` (nasne は `&`)。dc:title は現在番組名、
+  upnp:channelName / channelNr / genre を持つ。
+- res は 1 チャンネルに 3 種: 原画
+  (DLNA.ORG_PN=DTCP_MPEG_TS_JP_T、ARIB.OR.JP_PN=
+  MPEG_TTS_CP、コンテンツポート 57777) と変換 AVC
+  2 種 (DLNA.ORG_CI=1、1280x720 / 720x480、
+  URL の quality=mobile1 / mobile2)。AKE ポートは
+  protocolInfo の DTCP1PORT (実測 56484、動的)。
+- pydtcpip stream (NHK総合の原画 URL) で相互認証が
+  完走し (E-EMI 0x4)、復号済み M2TS を 54,918,310
+  バイト受信した。SRM は標準フローで通過した。
+- 録画コンテナ (`0/rec/all` / `0/rec/genre`) は実測時
+  0 件で、空の DIDL が返った。
+
+## 2. 機器の識別と発見
+
+- `NasneDevice` に第 3 の識別を追加する: nasne でも
+  PIXELA でもなく、ContentDirectory サービスを持つもの。
+  ただし無関係な DMS (PC のメディアサーバー等) まで
+  拾わないよう、登録時の検証で「ライブ band の実在」
+  (§4 の走査でチャンネルが 1 つ以上取れること) を
+  確認する。
+- 発見は既存 SSDP (MediaServer:1 の検索は既にある) を
+  流用し、設定画面に第 3 の発見導線を追加する。
+  サブネット走査は nasne / PIXELA 固有の probe を使う
+  ため汎用機器には使わない (XA401 は SSDP で発見できた
+  実績がある — pydtcpip discover で取得済み)。
+- 手動登録は description URL を入力する形にする
+  (Phase 1 で決定)。汎用スタックには固定の description
+  パスが無いため、IP だけでは辿れない (PIXELA の
+  `:49152/description.xml` のような実測済みパスが無い)。
+  スキームが省略された場合は http:// を補う。
+
+## 3. 登録モデル
+
+- `RegisteredPixela` と同形の登録モデル
+  `RegisteredGenericDtcp` を追加する:
+  UDN / ホスト / friendlyName / modelName / manufacturer を
+  秘密なしで永続化する。統合デバイス選択に第 3 の種別
+  (`SelectedDeviceKind.genericDtcp`) として載せる。
+- PIXELA の登録レコードとの差: **descriptionUrl も保存
+  する** (Phase 1 で決定)。汎用スタックには固定の
+  description パスが無く、XA401 の description は URLBase
+  を持たず control URL が相対パス (/UD/<uuid>?N) なので、
+  発見時に SSDP LOCATION で得た URL が再検証・後続の
+  Browse の唯一の戻り道になる。
+- 画面表示名は機器の friendlyName をそのまま使う
+  (AGENTS.md §4: 公式に無い表記を勝手に作らない)。
+
+## 4. ライブカタログ
+
+- 新サービス `GenericLiveCatalogService`
+  (LiveCatalogService の実装) を追加する: ルート `0` を
+  Browse し、子コンテナのうちチャンネル item
+  (upnp:class が videoBroadcast) を直接持つものを
+  band として列挙する。固定パス (nasne の
+  `0/video/LiveTuner`、XA401 の `0/tb` 等) には
+  依存しない。
+  - 録画コンテナを band と誤認しないこと。録画 item は
+    videoItem であって videoBroadcast ではない
+    (前提の確認は未確定事項)。
+- `liveChannelFromDidl` の id パースに `_` 区切りの
+  対応を追加する (nid / tsid / svid)。既存の `&`
+  形式と at: 形式には手を入れない。
+- res の原画 / 変換の振り分け (Phase 2 で確定):
+  TitleRes.quality は res URL の quality パラメータ由来で、
+  XA401 の変換は `mobile1` / `mobile2` (nasne は
+  `mobile`)。選択規則 (originalRes / mobileRes) の
+  モバイル判定を前方一致に変え、mobile1 / mobile2 も
+  モバイルとして扱う。quality の値そのものは書き換え
+  ない (表示ラベルは実値フォールバック)。モバイルは
+  リスト順で最初にマッチしたもの = XA401 では高ビット
+  レート側 (mobile1、1280x720)。mobile2 (720x480) は
+  二値の画質選択には出さない。
+- band 検出はルート直下の 1 階層のみ (XA401 / nasne の
+  実測形状)。チャンネル item がルート直下に並ぶ形状や、
+  band がさらに深い階層にある形状は未実測のため扱わない
+  (§8)。
+
+## 5. 再生
+
+- `DtcpPlaybackEngine.startLivePlayback` をそのまま
+  使う。TitleRes は DIDL 由来で汎用の形をしており、
+  AKE 宛先は protocolInfo の DTCP1HOST / DTCP1PORT
+  から取る既存実装。
+- 資格情報は既存の DTCP 資格情報ストアを共用する。
+  SRM は既存 SRM ストアで扱う (pydtcpip では標準
+  フローで通過。アプリ側の機器別キーの扱いは
+  未確定事項)。
+- 画質は既存ライブ画面の原画 / モバイルの切替に倣う。
+
+## 6. 画面
+
+- PIXELA の前例に倣い、登録モデルをキーにした
+  provider family と専用のライブ画面を用意し、
+  チャンネル一覧の共通部品 (live_channel_common) を
+  共用する。nasne の live_screen / DeviceServices には
+  手を入れない。
+- 設定画面に新しい節を追加する: 登録済み機器 /
+  機器を探す / 手動登録。節の名称は **「DTCP-IP 機器」**
+  とした (Phase 1 で決定。公式の製品呼称ではなく、
+  機器種別を表す最小限の記述的な呼称)。登録済み一覧は
+  既存の統合一覧 (登録済みデバイス) に行を続ける。
+  DTCP 資格情報は既存の節を共用する旨を節内に明記する。
+- ライブ以外のタブ (番組表 / 録画済み / 予約) は、
+  この種別では利用できない旨の表示に分岐する
+  (ライブのみの設計なので恒常的な仕様)。TV視聴タブは
+  Phase 3 でライブ画面に差し替わる。
+
+## 7. フェーズ計画
+
+- Phase 1: 識別・発見・登録 (モデル、永続化、
+  設定画面、provider) + テスト。**実装済み (2026-12-10)**:
+  `NasneDevice.isGenericDtcp`、`RegisteredGenericDtcp`
+  (descriptionUrl を含む)、SSDP 発見 `discoverGeneric`
+  (発見ループは 3 種別で共通化)、登録サービス
+  `BrowseGenericDtcpRegistrationService` (登録条件は
+  ルート Browse 走査での videoBroadcast item の実在)、
+  UDN キーの登録ストア (generic_dtcp_registrations.json)、
+  統合デバイス選択への第 3 種別の追加、設定画面の
+  「DTCP-IP 機器」節と統合一覧の行、ホーム画面の分岐。
+  XA401 の実 description / DIDL をフィクスチャにした
+  テストで識別・登録・選択を検証。
+- Phase 2: ライブカタログ (ルート走査、id パース
+  拡張) + XA401 実 dump のフィクスチャテスト。
+  **実装済み (2026-12-10)**: `GenericLiveCatalogService`
+  (保存済み descriptionUrl から describe し直し、ルート
+  走査で videoBroadcast item を直接持つコンテナだけを
+  band 化。録画コンテナ配下には降りない)、id パースの
+  `_` 区切り対応、res 選択のモバイル前方一致。
+  フィクスチャ検証: 地上 band の 5 チャンネルについて
+  チャンネル名・現在番組・nid/tsid/svid・res 3 種の
+  振り分けまで確認。XA401 の item は
+  scheduledStartTime / EndTime を持たない (programStart /
+  programEnd は null になる) ことも実測で確定。
+- Phase 3: 再生接続とライブ画面 + テスト。
+  **実装済み (2026-12-10)**: 再生エンジンは機器非依存の
+  既存 `playbackEngineProvider` (DtcpPlaybackEngine) を
+  そのまま使う — 資格情報ストアと SRM ストアは全機器種で
+  共有であり、機器別の組み立ては不要だった (§8 の SRM
+  項目はこれで解消)。ライブ画面は `GenericLiveBody` +
+  チャンネル詳細 (画質選択つき、nasne 詳細と同枠) を
+  TV視聴タブに接続 (機器ホームの TV視聴導線もここに
+  着地する)。ザッピング / ミニ番組表 / 実況連携は nasne
+  番組表に乗る付加機能のため汎用種別では出さない。
+- Phase 4: 実機検証 (XA401 を Windows ビルドから
+  ライブ再生する)。**検証完了 (2026-12-10)**: ユーザーが
+  Windows ビルド (build-tmhb.bat) で XA401 の登録から
+  ライブ視聴まで成立を確認した。
+
+## 8. 未確定事項
+
+- 録画が 1 件以上入った XA401 で、`0/rec` 配下の
+  item の class が videoItem であること (§4 の band
+  誤認防止の前提)。録画後の再 dump で確認する。
+- チャンネル item がルート直下に並ぶ形状・band が
+  2 階層以上深い形状の汎用機 (未実測。§4)。
+- (解消) SRM の機器別キー衝突: SRM ストアは単一キー
+  (`dtcp_srm`) の全体共有であり、SRM 自体が DTCP-IP の
+  システム全体の失効リスト (最新が勝つ) なので、機器種を
+  またいで共有するのが正しいモデルだった。Phase 3 で
+  コード確認済み。
+- XA401 以外の汎用機 (DIGA 等の DMS) の band 構造。
+  実測できた機器から対象にする。
+- X_DtcpPlus (dtcp-plus) はローカル視聴では未使用で
+  通った (pydtcpip 実測)。扱わない。

@@ -71,6 +71,7 @@ import '../core/core.dart';
 import 'epg_title_badges.dart';
 import 'error_messages.dart';
 import 'format.dart';
+import 'generic_dtcp_device_screen.dart';
 import 'pixela_titles_screen.dart';
 import 'playback_launcher.dart';
 import 'player_chase_policy.dart';
@@ -449,6 +450,14 @@ class _TitlesScreenState extends ConsumerState<TitlesScreen> {
     final device = ref.watch(selectedDeviceProvider);
     if (device is SelectedPixelaDevice) {
       return PixelaTitlesScreen(registration: device.registration);
+    }
+    // Generic DTCP-IP devices are live-only: no recording
+    // list (docs/generic-dtcp-live-design.md section 0).
+    if (device is SelectedGenericDtcpDevice) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('録画済み')),
+        body: const GenericDtcpUnsupportedView(feature: '録画済み'),
+      );
     }
     final reg = switch (device) {
       SelectedNasneDevice(:final registration) => registration,

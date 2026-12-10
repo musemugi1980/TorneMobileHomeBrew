@@ -71,6 +71,8 @@ export 'services/playback.dart';
 export 'services/pixela_epg.dart';
 export 'services/pixela_live.dart';
 export 'services/pixela_registration.dart';
+export 'services/generic_live_catalog.dart';
+export 'services/generic_registration.dart';
 export 'services/pixela_recordings.dart';
 export 'services/pixela_schedules.dart';
 export 'services/registration.dart';

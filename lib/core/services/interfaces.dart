@@ -69,6 +69,36 @@ abstract interface class PixelaRegistrationService {
   Future<bool> verify(RegisteredPixela registration);
 }
 
+/// Generic DTCP-IP discovery (docs/generic-dtcp-live-design.md
+/// section 2): the same SSDP search and description parse as the
+/// other kinds, filtered by [NasneDevice.isGenericDtcp]. There
+/// is no subnet scan: the scan probes are nasne / PIXELA
+/// specific, and the one measured generic device (XA401) answers
+/// SSDP.
+abstract interface class GenericDtcpDiscoveryService {
+  Future<List<NasneDevice>> discoverGeneric({Duration timeout});
+
+  /// Fetches and parses a device description from [location]
+  /// (an SSDP LOCATION URL, or the URL a manual registration
+  /// entered — a generic stack has no fixed description path).
+  Future<NasneDevice> describe(Uri location);
+}
+
+/// Generic DTCP-IP registration flow
+/// (docs/generic-dtcp-live-design.md sections 2 / 3):
+/// description -> ContentDirectory presence -> a read-only
+/// Browse walk proving a live band exists. The Browse proof is
+/// what keeps an unrelated media server from registering.
+abstract interface class GenericDtcpRegistrationService {
+  /// Verifies [device] serves live channels and returns the
+  /// record to persist. Throws a NasneError when it does not.
+  Future<RegisteredGenericDtcp> register(NasneDevice device);
+
+  /// Re-runs the description read and the live-band proof for
+  /// an existing registration.
+  Future<bool> verify(RegisteredGenericDtcp registration);
+}
+
 /// Read-side device information (WebAPI `status/*`, plan 12.1).
 abstract interface class DeviceInfoService {
   Future<DeviceInfo> getDeviceInfo();

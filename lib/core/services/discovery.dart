@@ -14,7 +14,11 @@ import '../transport/ssdp_transport.dart';
 import '../transport/xml_util.dart';
 import 'interfaces.dart';
 
-class SsdpDiscoveryService implements DiscoveryService, PixelaDiscoveryService {
+class SsdpDiscoveryService
+    implements
+        DiscoveryService,
+        PixelaDiscoveryService,
+        GenericDtcpDiscoveryService {
   SsdpDiscoveryService({
     SsdpTransport? ssdp,
     http.Client? client,
@@ -30,8 +34,12 @@ class SsdpDiscoveryService implements DiscoveryService, PixelaDiscoveryService {
   static const String mediaServerSearchTarget =
       'urn:schemas-upnp-org:device:MediaServer:1';
 
-  @override
-  Future<List<NasneDevice>> discover({
+  /// One SSDP search + description pass, keeping the devices
+  /// [matches] accepts. Every discovery entry point is this same
+  /// walk with a different identification filter; identification
+  /// is always by description content, never by SSDP headers.
+  Future<List<NasneDevice>> _discoverWhere(
+    bool Function(NasneDevice device) matches, {
     Duration timeout = const Duration(seconds: 3),
   }) async {
     final responses = await _ssdp.search(mediaServerSearchTarget,
@@ -45,14 +53,20 @@ class SsdpDiscoveryService implements DiscoveryService, PixelaDiscoveryService {
     for (final loc in locations) {
       try {
         final device = await describe(Uri.parse(loc));
-        if (device.isNasne) devices.add(device);
+        if (matches(device)) devices.add(device);
       } on NasneError {
-        // Not a nasne (or gone): discovery skips it by design.
+        // Not a match (or gone): discovery skips it by design.
         continue;
       }
     }
     return devices;
   }
+
+  @override
+  Future<List<NasneDevice>> discover({
+    Duration timeout = const Duration(seconds: 3),
+  }) =>
+      _discoverWhere((device) => device.isNasne, timeout: timeout);
 
   /// Discovers PIXELA tuners on the LAN: the same SSDP search and
   /// description parse as [discover], filtered by
@@ -63,26 +77,20 @@ class SsdpDiscoveryService implements DiscoveryService, PixelaDiscoveryService {
   @override
   Future<List<NasneDevice>> discoverPixela({
     Duration timeout = const Duration(seconds: 3),
-  }) async {
-    final responses = await _ssdp.search(mediaServerSearchTarget,
-        timeout: timeout);
-    final locations = <String>{};
-    for (final r in responses) {
-      final loc = r.location;
-      if (loc != null && loc.isNotEmpty) locations.add(loc);
-    }
-    final devices = <NasneDevice>[];
-    for (final loc in locations) {
-      try {
-        final device = await describe(Uri.parse(loc));
-        if (device.isPixela) devices.add(device);
-      } on NasneError {
-        // Not a PIXELA tuner (or gone): discovery skips it.
-        continue;
-      }
-    }
-    return devices;
-  }
+  }) =>
+      _discoverWhere((device) => device.isPixela, timeout: timeout);
+
+  /// Discovers generic DTCP-IP media servers on the LAN: the
+  /// same walk, filtered by [NasneDevice.isGenericDtcp]
+  /// (docs/generic-dtcp-live-design.md section 2). The filter is
+  /// deliberately wide — registration, not discovery, proves the
+  /// device actually serves live channels.
+  @override
+  Future<List<NasneDevice>> discoverGeneric({
+    Duration timeout = const Duration(seconds: 3),
+  }) =>
+      _discoverWhere((device) => device.isGenericDtcp,
+          timeout: timeout);
 
   @override
   Future<NasneDevice> describe(Uri location) async {

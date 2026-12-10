@@ -17,6 +17,7 @@ import 'variant.dart';
 /// File and directory names used inside the store directory.
 const registrationFileName = 'registrations.json';
 const pixelaRegistrationFileName = 'pixela_registrations.json';
+const genericDtcpRegistrationFileName = 'generic_dtcp_registrations.json';
 const keyValueFileName = 'key_values.json';
 const channelCacheFileName = 'channel_cache.json';
 const epgCacheFileName = 'epg_cache.json';
@@ -49,6 +50,10 @@ ProviderContainer fileStoreContainer(
       ),
       pixelaRegistrationStoreProvider.overrideWithValue(
         JsonFilePixelaRegistrationStore(file(pixelaRegistrationFileName)),
+      ),
+      genericDtcpRegistrationStoreProvider.overrideWithValue(
+        JsonFileGenericDtcpRegistrationStore(
+            file(genericDtcpRegistrationFileName)),
       ),
       keyValueStoreProvider.overrideWithValue(
         JsonFileKeyValueStore(file(keyValueFileName)),

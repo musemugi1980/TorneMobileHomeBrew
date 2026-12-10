@@ -1,0 +1,59 @@
+ <DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:dlna="urn:schemas-dlna-org:metadata-1-0/" xmlns:arib="urn:schemas-arib-or-jp:elements-1-0/" xmlns:iptvf="urn:schemas-iptvf-or-jp:elements-1-0/" xmlns:jlabs="urn:schemas-jlabs-or-jp:metadata-1-0/" xmlns:xsrs="urn:schemas-xsrs-org:metadata-1-0/x_srs/" xmlns:dtcp="urn:schemas-dtcp-com:metadata-1-0/">
+  <item id="0/tb/ch?nid=7fe0_tsid=7fe0_svid=400" parentID="0/tb" restricted="1">
+   <arib:objectType>ARIB_TB</arib:objectType>
+   <dc:title>ＮＨＫニュース７</dc:title>
+   <upnp:class>object.item.videoItem.videoBroadcast</upnp:class>
+   <upnp:channelNr>10110</upnp:channelNr>
+   <upnp:channelName>ＮＨＫ総合１・東京</upnp:channelName>
+   <upnp:genre>ニュース／報道</upnp:genre>
+   <upnp:genre>スポーツ</upnp:genre>
+   <res protocolInfo="http-get:*:application/x-dtcp1;DTCP1HOST=192.168.0.16;DTCP1PORT=56484;CONTENTFORMAT=&quot;video/vnd.dlna.mpeg-tts&quot;:DLNA.ORG_PN=DTCP_MPEG_TS_JP_T;DLNA.ORG_FLAGS=01110000000000000000000000000000;ARIB.OR.JP_PN=MPEG_TTS_CP">http://192.168.0.16:57777/web/video/tb/ch?nid=7fe0&amp;tsid=7fe0&amp;svid=400</res>
+   <res protocolInfo="http-get:*:application/x-dtcp1;DTCP1HOST=192.168.0.16;DTCP1PORT=56484;CONTENTFORMAT=&quot;video/vnd.dlna.mpeg-tts&quot;:DLNA.ORG_PN=DTCP_AVC_TS_MP_HD_AAC_LTP_T;DLNA.ORG_CI=1;DLNA.ORG_FLAGS=01110000000000000000000000000000" resolution="1280x720" bitrate="453500">http://192.168.0.16:57777/web/video/tb/ch?nid=7fe0&amp;tsid=7fe0&amp;svid=400&amp;quality=mobile1</res>
+   <res protocolInfo="http-get:*:application/x-dtcp1;DTCP1HOST=192.168.0.16;DTCP1PORT=56484;CONTENTFORMAT=&quot;video/vnd.dlna.mpeg-tts&quot;:DLNA.ORG_PN=DTCP_AVC_TS_MP_HD_AAC_LTP_T;DLNA.ORG_CI=1;DLNA.ORG_FLAGS=01110000000000000000000000000000" resolution="720x480" bitrate="141000">http://192.168.0.16:57777/web/video/tb/ch?nid=7fe0&amp;tsid=7fe0&amp;svid=400&amp;quality=mobile2</res>
+  </item>
+  <item id="0/tb/ch?nid=7fe0_tsid=7fe0_svid=401" parentID="0/tb" restricted="1">
+   <arib:objectType>ARIB_TB</arib:objectType>
+   <dc:title>ＮＨＫニュース７</dc:title>
+   <upnp:class>object.item.videoItem.videoBroadcast</upnp:class>
+   <upnp:channelNr>120</upnp:channelNr>
+   <upnp:channelName>ＮＨＫ総合２・東京</upnp:channelName>
+   <upnp:genre>ニュース／報道</upnp:genre>
+   <upnp:genre>スポーツ</upnp:genre>
+   <res protocolInfo="http-get:*:application/x-dtcp1;DTCP1HOST=192.168.0.16;DTCP1PORT=56484;CONTENTFORMAT=&quot;video/vnd.dlna.mpeg-tts&quot;:DLNA.ORG_PN=DTCP_MPEG_TS_JP_T;DLNA.ORG_FLAGS=01110000000000000000000000000000;ARIB.OR.JP_PN=MPEG_TTS_CP">http://192.168.0.16:57777/web/video/tb/ch?nid=7fe0&amp;tsid=7fe0&amp;svid=401</res>
+   <res protocolInfo="http-get:*:application/x-dtcp1;DTCP1HOST=192.168.0.16;DTCP1PORT=56484;CONTENTFORMAT=&quot;video/vnd.dlna.mpeg-tts&quot;:DLNA.ORG_PN=DTCP_AVC_TS_MP_HD_AAC_LTP_T;DLNA.ORG_CI=1;DLNA.ORG_FLAGS=01110000000000000000000000000000" resolution="1280x720" bitrate="453500">http://192.168.0.16:57777/web/video/tb/ch?nid=7fe0&amp;tsid=7fe0&amp;svid=401&amp;quality=mobile1</res>
+   <res protocolInfo="http-get:*:application/x-dtcp1;DTCP1HOST=192.168.0.16;DTCP1PORT=56484;CONTENTFORMAT=&quot;video/vnd.dlna.mpeg-tts&quot;:DLNA.ORG_PN=DTCP_AVC_TS_MP_HD_AAC_LTP_T;DLNA.ORG_CI=1;DLNA.ORG_FLAGS=01110000000000000000000000000000" resolution="720x480" bitrate="141000">http://192.168.0.16:57777/web/video/tb/ch?nid=7fe0&amp;tsid=7fe0&amp;svid=401&amp;quality=mobile2</res>
+  </item>
+  <item id="0/tb/ch?nid=7fe1_tsid=7fe1_svid=408" parentID="0/tb" restricted="1">
+   <arib:objectType>ARIB_TB</arib:objectType>
+   <dc:title>アニメ　おしりたんてい「ププッ　さばくのパピプスをさがせ　前編」</dc:title>
+   <upnp:class>object.item.videoItem.videoBroadcast</upnp:class>
+   <upnp:channelNr>20210</upnp:channelNr>
+   <upnp:channelName>ＮＨＫＥテレ１東京</upnp:channelName>
+   <upnp:genre>アニメ／特撮</upnp:genre>
+   <res protocolInfo="http-get:*:application/x-dtcp1;DTCP1HOST=192.168.0.16;DTCP1PORT=56484;CONTENTFORMAT=&quot;video/vnd.dlna.mpeg-tts&quot;:DLNA.ORG_PN=DTCP_MPEG_TS_JP_T;DLNA.ORG_FLAGS=01110000000000000000000000000000;ARIB.OR.JP_PN=MPEG_TTS_CP">http://192.168.0.16:57777/web/video/tb/ch?nid=7fe1&amp;tsid=7fe1&amp;svid=408</res>
+   <res protocolInfo="http-get:*:application/x-dtcp1;DTCP1HOST=192.168.0.16;DTCP1PORT=56484;CONTENTFORMAT=&quot;video/vnd.dlna.mpeg-tts&quot;:DLNA.ORG_PN=DTCP_AVC_TS_MP_HD_AAC_LTP_T;DLNA.ORG_CI=1;DLNA.ORG_FLAGS=01110000000000000000000000000000" resolution="1280x720" bitrate="453500">http://192.168.0.16:57777/web/video/tb/ch?nid=7fe1&amp;tsid=7fe1&amp;svid=408&amp;quality=mobile1</res>
+   <res protocolInfo="http-get:*:application/x-dtcp1;DTCP1HOST=192.168.0.16;DTCP1PORT=56484;CONTENTFORMAT=&quot;video/vnd.dlna.mpeg-tts&quot;:DLNA.ORG_PN=DTCP_AVC_TS_MP_HD_AAC_LTP_T;DLNA.ORG_CI=1;DLNA.ORG_FLAGS=01110000000000000000000000000000" resolution="720x480" bitrate="141000">http://192.168.0.16:57777/web/video/tb/ch?nid=7fe1&amp;tsid=7fe1&amp;svid=408&amp;quality=mobile2</res>
+  </item>
+  <item id="0/tb/ch?nid=7fe1_tsid=7fe1_svid=409" parentID="0/tb" restricted="1">
+   <arib:objectType>ARIB_TB</arib:objectType>
+   <dc:title>アニメ　おしりたんてい「ププッ　さばくのパピプスをさがせ　前編」</dc:title>
+   <upnp:class>object.item.videoItem.videoBroadcast</upnp:class>
+   <upnp:channelNr>220</upnp:channelNr>
+   <upnp:channelName>ＮＨＫＥテレ２東京</upnp:channelName>
+   <upnp:genre>アニメ／特撮</upnp:genre>
+   <res protocolInfo="http-get:*:application/x-dtcp1;DTCP1HOST=192.168.0.16;DTCP1PORT=56484;CONTENTFORMAT=&quot;video/vnd.dlna.mpeg-tts&quot;:DLNA.ORG_PN=DTCP_MPEG_TS_JP_T;DLNA.ORG_FLAGS=01110000000000000000000000000000;ARIB.OR.JP_PN=MPEG_TTS_CP">http://192.168.0.16:57777/web/video/tb/ch?nid=7fe1&amp;tsid=7fe1&amp;svid=409</res>
+   <res protocolInfo="http-get:*:application/x-dtcp1;DTCP1HOST=192.168.0.16;DTCP1PORT=56484;CONTENTFORMAT=&quot;video/vnd.dlna.mpeg-tts&quot;:DLNA.ORG_PN=DTCP_AVC_TS_MP_HD_AAC_LTP_T;DLNA.ORG_CI=1;DLNA.ORG_FLAGS=01110000000000000000000000000000" resolution="1280x720" bitrate="453500">http://192.168.0.16:57777/web/video/tb/ch?nid=7fe1&amp;tsid=7fe1&amp;svid=409&amp;quality=mobile1</res>
+   <res protocolInfo="http-get:*:application/x-dtcp1;DTCP1HOST=192.168.0.16;DTCP1PORT=56484;CONTENTFORMAT=&quot;video/vnd.dlna.mpeg-tts&quot;:DLNA.ORG_PN=DTCP_AVC_TS_MP_HD_AAC_LTP_T;DLNA.ORG_CI=1;DLNA.ORG_FLAGS=01110000000000000000000000000000" resolution="720x480" bitrate="141000">http://192.168.0.16:57777/web/video/tb/ch?nid=7fe1&amp;tsid=7fe1&amp;svid=409&amp;quality=mobile2</res>
+  </item>
+  <item id="0/tb/ch?nid=7fe1_tsid=7fe1_svid=40a" parentID="0/tb" restricted="1">
+   <arib:objectType>ARIB_TB</arib:objectType>
+   <dc:title>アニメ　おしりたんてい「ププッ　さばくのパピプスをさがせ　前編」</dc:title>
+   <upnp:class>object.item.videoItem.videoBroadcast</upnp:class>
+   <upnp:channelNr>230</upnp:channelNr>
+   <upnp:channelName>ＮＨＫＥテレ３東京</upnp:channelName>
+   <upnp:genre>アニメ／特撮</upnp:genre>
+   <res protocolInfo="http-get:*:application/x-dtcp1;DTCP1HOST=192.168.0.16;DTCP1PORT=56484;CONTENTFORMAT=&quot;video/vnd.dlna.mpeg-tts&quot;:DLNA.ORG_PN=DTCP_MPEG_TS_JP_T;DLNA.ORG_FLAGS=01110000000000000000000000000000;ARIB.OR.JP_PN=MPEG_TTS_CP">http://192.168.0.16:57777/web/video/tb/ch?nid=7fe1&amp;tsid=7fe1&amp;svid=40a</res>
+   <res protocolInfo="http-get:*:application/x-dtcp1;DTCP1HOST=192.168.0.16;DTCP1PORT=56484;CONTENTFORMAT=&quot;video/vnd.dlna.mpeg-tts&quot;:DLNA.ORG_PN=DTCP_AVC_TS_MP_HD_AAC_LTP_T;DLNA.ORG_CI=1;DLNA.ORG_FLAGS=01110000000000000000000000000000" resolution="1280x720" bitrate="453500">http://192.168.0.16:57777/web/video/tb/ch?nid=7fe1&amp;tsid=7fe1&amp;svid=40a&amp;quality=mobile1</res>
+   <res protocolInfo="http-get:*:application/x-dtcp1;DTCP1HOST=192.168.0.16;DTCP1PORT=56484;CONTENTFORMAT=&quot;video/vnd.dlna.mpeg-tts&quot;:DLNA.ORG_PN=DTCP_AVC_TS_MP_HD_AAC_LTP_T;DLNA.ORG_CI=1;DLNA.ORG_FLAGS=01110000000000000000000000000000" resolution="720x480" bitrate="141000">http://192.168.0.16:57777/web/video/tb/ch?nid=7fe1&amp;tsid=7fe1&amp;svid=40a&amp;quality=mobile2</res>
+  </item>
+ </DIDL-Lite>
