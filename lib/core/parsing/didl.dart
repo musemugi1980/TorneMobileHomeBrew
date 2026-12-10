@@ -106,14 +106,20 @@ DidlItem _parseItem(XmlElement el) {
 /// Converts one LiveTuner DIDL item into a [LiveChannel]
 /// (plan 39). The channel identity rides in the item id's query
 /// (`ch?nid=7880&tsid=7880&svid=de00`, hex — the same space as
-/// `channelListGet`'s decimal ids, verified in the live survey);
+/// `channelListGet`'s decimal ids, verified in the live survey;
+/// the XA401 writes the same parameters with '_' separators,
+/// `ch?nid=7fe0_tsid=7fe0_svid=400`, measured 2026-12-10);
 /// the current programme's genre and scheduled times ride in the
 /// `upnp:` properties the generic item parse retains.
 LiveChannel liveChannelFromDidl(DidlItem item) {
   int? hexParam(String name) {
     final q = item.id.indexOf('?');
     if (q < 0) return null;
-    for (final pair in item.id.substring(q + 1).split('&')) {
+    // The pair separator is '&' on the nasne and '_' on the
+    // XA401 (measured: `ch?nid=7fe0_tsid=7fe0_svid=400`,
+    // 2026-12-10); the values are hex in both forms, so
+    // splitting on either is unambiguous.
+    for (final pair in item.id.substring(q + 1).split(RegExp(r'[&_]'))) {
       final eq = pair.indexOf('=');
       if (eq > 0 && pair.substring(0, eq) == name) {
         return int.tryParse(pair.substring(eq + 1), radix: 16);

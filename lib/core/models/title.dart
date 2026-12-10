@@ -257,23 +257,32 @@ class TitleListProgress {
 /// shared by recorded titles and live channels (plan 39): both
 /// carry the same dr / x3 / mobile resource family.
 extension TitleResListSelection on List<TitleRes> {
+  /// Whether [quality] names a mobile transcode. The nasne
+  /// writes exactly `mobile`; the XA401 writes the variants
+  /// `mobile1` / `mobile2` for its two transcodes (measured
+  /// 2026-12-10), so the test is a prefix match. The first
+  /// mobile res in list order wins, which on the XA401 is the
+  /// higher-bitrate transcode.
+  static bool _isMobile(String? quality) =>
+      quality != null && quality.startsWith('mobile');
+
   /// The original-quality resource: the content's own quality
   /// (DR / 3倍 / …), i.e. the first res that is not the mobile
   /// transcode. Falls back to the first res when every res is
   /// mobile, and is null when the list is empty.
   TitleRes? get originalRes {
     for (final r in this) {
-      if (r.quality != 'mobile') return r;
+      if (!_isMobile(r.quality)) return r;
     }
     return isEmpty ? null : first;
   }
 
-  /// The mobile (low-bitrate) resource, when the nasne offers one
-  /// alongside the original. Null when it does not, in which case
-  /// the UI offers no quality choice.
+  /// The mobile (low-bitrate) resource, when the device offers
+  /// one alongside the original. Null when it does not, in which
+  /// case the UI offers no quality choice.
   TitleRes? get mobileRes {
     for (final r in this) {
-      if (r.quality == 'mobile') return r;
+      if (_isMobile(r.quality)) return r;
     }
     return null;
   }
