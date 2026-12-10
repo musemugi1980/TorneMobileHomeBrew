@@ -142,17 +142,15 @@ void main() {
             properties: {'upnp:class': cls},
           );
       expect(
-        BrowseGenericDtcpRegistrationService.isLiveChannelItem(
-            item('object.item.videoItem.videoBroadcast')),
+        isLiveChannelItem(item('object.item.videoItem.videoBroadcast')),
         isTrue,
       );
       expect(
-        BrowseGenericDtcpRegistrationService.isLiveChannelItem(
-            item('object.item.videoItem')),
+        isLiveChannelItem(item('object.item.videoItem')),
         isFalse,
       );
       expect(
-        BrowseGenericDtcpRegistrationService.isLiveChannelItem(
+        isLiveChannelItem(
             const DidlItem(id: 'x', parentId: '0', title: 't')),
         isFalse,
       );
@@ -169,6 +167,51 @@ void main() {
       expect(reg.friendlyName, startsWith('J:COM LINK XA401'));
       expect(reg.descriptionUrl, _descriptionUrl.toString());
       expect(reg.registeredAt, isNotNull);
+    });
+
+    test('succeeds for the REGZA DBR-T1007 (bands three levels down)',
+        () async {
+      final device = parseDeviceDescription(
+        _fixture('upnp_description_dbrt1007.xml'),
+        Uri.parse('http://192.0.2.40/description.xml'),
+      );
+      expect(device.isGenericDtcp, isTrue);
+      final pages = {
+        '0': _fixture('didl_dbrt1007_root.xml'),
+        'root/video/': _fixture('didl_dbrt1007_video.xml'),
+        'root/video/LIVE_TUNER/': _fixture('didl_dbrt1007_live_tuner.xml'),
+        'root/video/LIVE_TUNER/TB/': _fixture('didl_dbrt1007_tb.xml'),
+      };
+      final client = MockClient((req) async {
+        if (req.method == 'GET') {
+          return http.Response(
+            _fixture('upnp_description_dbrt1007.xml'),
+            200,
+            headers: {'content-type': 'text/xml; charset=utf-8'},
+          );
+        }
+        final objectId = RegExp(r'<ObjectID>([^<]*)</ObjectID>')
+            .firstMatch(req.body)
+            ?.group(1);
+        final didl = pages[objectId] ??
+            '<DIDL-Lite '
+                'xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" '
+                'xmlns:dc="http://purl.org/dc/elements/1.1/" '
+                'xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/">'
+                '</DIDL-Lite>';
+        final doc = parseDidl(didl, 'test');
+        return http.Response(
+          _browseResponse(didl,
+              totalMatches: doc.containers.length + doc.items.length),
+          200,
+          headers: {'content-type': 'text/xml; charset=utf-8'},
+        );
+      });
+      final reg = await _service(client).register(device);
+      expect(reg.modelName, 'DBRT7');
+      expect(reg.manufacturer, 'TOSHIBA');
+      expect(reg.udn, 'uuid:a8231256-5b56-11e1-8c6f-ec21e5330266');
+      expect(reg.descriptionUrl, 'http://192.0.2.40/description.xml');
     });
 
     test('rejects a device with no live band', () async {

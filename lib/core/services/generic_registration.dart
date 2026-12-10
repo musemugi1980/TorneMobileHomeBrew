@@ -1,20 +1,19 @@
 /// GenericDtcpRegistrationService implementation
 /// (docs/generic-dtcp-live-design.md sections 2 / 3).
 ///
-/// Registration proof is a read-only ContentDirectory Browse
-/// walk: the root's child containers are browsed one level down
-/// and at least one must directly hold a live channel item.
-/// Nothing on the device changes, and the persisted record
-/// holds no secrets.
+/// Registration proof is the read-only ContentDirectory band
+/// walk (browseLiveBands, the same walk the live catalog
+/// reads): at least one live band must exist. Nothing on the
+/// device changes, and the persisted record holds no secrets.
 library;
 
 import 'package:http/http.dart' as http;
 
 import '../errors.dart';
 import '../models/device.dart';
-import '../models/didl.dart';
 import '../transport/soap_transport.dart';
 import 'discovery.dart';
+import 'generic_live_catalog.dart';
 import 'interfaces.dart';
 import 'metadata.dart';
 
@@ -30,18 +29,8 @@ class BrowseGenericDtcpRegistrationService
   final SoapTransport _soap;
   final GenericDtcpDiscoveryService _describer;
 
-  /// Whether [item] is a live channel: a DIDL item whose
-  /// upnp:class carries the videoBroadcast subclass (measured
-  /// on the XA401, 2026-12-10:
-  /// `object.item.videoItem.videoBroadcast`; plain recordings
-  /// are `object.item.videoItem` without the suffix).
-  static bool isLiveChannelItem(DidlItem item) =>
-      (item.properties['upnp:class'] ?? '').contains('videoBroadcast');
-
-  /// The live-band proof: browse the root, then each child
-  /// container, and accept when a live channel item carrying at
-  /// least one resource appears. A stack that puts channels
-  /// directly under the root is covered by the same check.
+  /// The live-band proof: the shared band walk finds at
+  /// least one band on this device.
   Future<bool> _hasLiveBand(NasneDevice device) async {
     final cdsUrl = device.controlUrl(contentDirectoryServiceType);
     if (cdsUrl == null) {
@@ -51,14 +40,7 @@ class BrowseGenericDtcpRegistrationService
       );
     }
     final metadata = DlnaMetadataService(soap: _soap, controlUrl: cdsUrl);
-    bool hasChannel(DidlDocument doc) => doc.items
-        .any((item) => isLiveChannelItem(item) && item.res.isNotEmpty);
-    final root = await metadata.browse('0');
-    if (hasChannel(root)) return true;
-    for (final container in root.containers) {
-      if (hasChannel(await metadata.browse(container.id))) return true;
-    }
-    return false;
+    return (await browseLiveBands(metadata)).isNotEmpty;
   }
 
   @override

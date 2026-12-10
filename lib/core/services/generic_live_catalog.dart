@@ -1,25 +1,93 @@
-/// LiveCatalogService implementation for generic DTCP-IP
+/// The live band walk and catalog for generic DTCP-IP
 /// devices (docs/generic-dtcp-live-design.md section 4).
 ///
-/// The band layout differs per maker, so the catalog assumes
-/// no fixed container path: it browses the root and treats
-/// every child container that directly holds live channel
-/// items as a band. On the measured XA401 those are
-/// 0/tb / 0/bs / 0/remux. The recordings container (0/rec)
-/// holds only sub-containers, so it never becomes a band and
-/// its children are not walked — the catalog stays on the
-/// live side of the tree, as the live-only scope requires.
+/// The band layout differs per maker, so the walk assumes no
+/// fixed container path: it descends the container tree
+/// breadth-first and treats every container that directly
+/// holds live channel items as a band. On the measured XA401
+/// the bands sit directly under the root (0/tb / 0/bs /
+/// 0/remux); the REGZA DBR-T1007 nests them three levels down
+/// (root/video/ → LIVE_TUNER/ → TB/). A container holding
+/// channels is a band and is not descended into, so the walk
+/// stays on the live side of the tree — the recordings
+/// library that shares it is never entered beyond the depth
+/// bound. The walk is the one definition of "live band" for
+/// this device kind: the registration proof and the catalog
+/// both read it.
 library;
 
 import '../errors.dart';
 import '../models/device.dart';
+import '../models/didl.dart';
 import '../models/live_channel.dart';
 import '../parsing/didl.dart';
 import '../transport/soap_transport.dart';
-import 'generic_registration.dart';
 import 'interfaces.dart';
 import 'metadata.dart';
 
+/// The deepest container level below the root the band walk
+/// descends; the root's children are level 1. The measured
+/// devices nest their bands at levels 1 (XA401) and 3
+/// (DBR-T1007). Deeper shapes are unmeasured.
+const int genericLiveBandMaxDepth = 3;
+
+/// The most Browse calls one walk performs — a defensive
+/// bound for wide unmeasured trees. The measured devices
+/// need well under twenty.
+const int genericLiveBandMaxBrowses = 64;
+
+/// Walks the container tree under [rootId] and collects the
+/// live bands in device order (breadth-first, each level in
+/// listed order).
+Future<List<LiveBand>> browseLiveBands(
+  DlnaMetadataService metadata, {
+  String rootId = '0',
+}) async {
+  final bands = <LiveBand>[];
+  var browses = 0;
+  Future<DidlDocument?> browse(String id) async {
+    if (browses >= genericLiveBandMaxBrowses) return null;
+    browses++;
+    return metadata.browse(id);
+  }
+
+  final root = await browse(rootId);
+  if (root == null) return bands;
+  var level = root.containers;
+  for (
+    var depth = 1;
+    level.isNotEmpty && depth <= genericLiveBandMaxDepth;
+    depth++
+  ) {
+    final next = <DidlContainer>[];
+    for (final container in level) {
+      final doc = await browse(container.id);
+      if (doc == null) return bands;
+      final channels = [
+        for (final item in doc.items)
+          if (isLiveChannelItem(item)) liveChannelFromDidl(item),
+      ];
+      if (channels.isNotEmpty) {
+        bands.add(
+          LiveBand(
+            containerId: container.id,
+            title: container.title,
+            channels: channels,
+          ),
+        );
+      } else if (depth < genericLiveBandMaxDepth) {
+        next.addAll(doc.containers);
+      }
+    }
+    level = next;
+  }
+  return bands;
+}
+
+/// LiveCatalogService implementation for generic DTCP-IP
+/// devices: describe the registered device afresh (its
+/// stored description URL is the way back) and read the
+/// bands with [browseLiveBands].
 class GenericLiveCatalogService implements LiveCatalogService {
   GenericLiveCatalogService({
     required this.registration,
@@ -43,24 +111,6 @@ class GenericLiveCatalogService implements LiveCatalogService {
       );
     }
     final metadata = DlnaMetadataService(soap: _soap, controlUrl: cdsUrl);
-    final root = await metadata.browse('0');
-    final bands = <LiveBand>[];
-    for (final container in root.containers) {
-      final doc = await metadata.browse(container.id);
-      final channels = [
-        for (final item in doc.items)
-          if (BrowseGenericDtcpRegistrationService.isLiveChannelItem(item))
-            liveChannelFromDidl(item),
-      ];
-      if (channels.isEmpty) continue;
-      bands.add(
-        LiveBand(
-          containerId: container.id,
-          title: container.title,
-          channels: channels,
-        ),
-      );
-    }
-    return bands;
+    return browseLiveBands(metadata);
   }
 }

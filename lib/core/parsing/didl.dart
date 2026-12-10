@@ -103,6 +103,14 @@ DidlItem _parseItem(XmlElement el) {
   );
 }
 
+/// Whether [item] is a live channel item: its upnp:class
+/// carries the videoBroadcast subclass (measured on the
+/// XA401 and the REGZA DBR-T1007, 2026-12-10:
+/// `object.item.videoItem.videoBroadcast`; plain recordings
+/// are `object.item.videoItem` without the suffix).
+bool isLiveChannelItem(DidlItem item) =>
+    (item.properties['upnp:class'] ?? '').contains('videoBroadcast');
+
 /// Converts one LiveTuner DIDL item into a [LiveChannel]
 /// (plan 39). The channel identity rides in the item id's query
 /// (`ch?nid=7880&tsid=7880&svid=de00`, hex — the same space as

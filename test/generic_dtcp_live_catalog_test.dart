@@ -165,6 +165,139 @@ void main() {
     expect(await service(client).listLiveChannels(), isEmpty);
   });
 
+  group('the REGZA DBR-T1007 walk (bands nested three levels down)', () {
+    const regza = RegisteredGenericDtcp(
+      host: '192.0.2.40',
+      udn: 'uuid:a8231256-5b56-11e1-8c6f-ec21e5330266',
+      friendlyName: 'DBR-T1007',
+      modelName: 'DBRT7',
+      manufacturer: 'TOSHIBA',
+      descriptionUrl: 'http://192.0.2.40/description.xml',
+    );
+
+    test('finds the terrestrial band and never descends past the depth bound',
+        () async {
+      final pages = {
+        '0': _fixture('didl_dbrt1007_root.xml'),
+        'root/video/': _fixture('didl_dbrt1007_video.xml'),
+        'root/video/RD_00020000/': _fixture('didl_dbrt1007_hdd.xml'),
+        'root/video/RD_00020000/RD_00020001/':
+            _fixture('didl_dbrt1007_recordings.xml'),
+        'root/video/LIVE_TUNER/': _fixture('didl_dbrt1007_live_tuner.xml'),
+        'root/video/LIVE_TUNER/TB/': _fixture('didl_dbrt1007_tb.xml'),
+      };
+      final requested = <String>[];
+      final client = MockClient((req) async {
+        if (req.method == 'GET') {
+          return http.Response(
+            _fixture('upnp_description_dbrt1007.xml'),
+            200,
+            headers: {'content-type': 'text/xml; charset=utf-8'},
+          );
+        }
+        final objectId = RegExp(r'<ObjectID>([^<]*)</ObjectID>')
+            .firstMatch(req.body)
+            ?.group(1);
+        requested.add(objectId ?? '');
+        final didl = pages[objectId] ?? _didl('');
+        final doc = parseDidl(didl, 'test');
+        return http.Response(
+          _browseResponse(didl,
+              totalMatches: doc.containers.length + doc.items.length),
+          200,
+          headers: {'content-type': 'text/xml; charset=utf-8'},
+        );
+      });
+      final catalog = GenericLiveCatalogService(
+        registration: regza,
+        discovery: SsdpDiscoveryService(client: client),
+        soap: SoapTransport(client: client),
+      );
+
+      final bands = await catalog.listLiveChannels();
+
+      // Only the terrestrial band is served by this fixture
+      // set (BS / CS answer empty).
+      expect(bands, hasLength(1));
+      final band = bands.single;
+      expect(band.containerId, 'root/video/LIVE_TUNER/TB/');
+      expect(band.title, '地上デジタル');
+      expect(band.channels, hasLength(5));
+      final first = band.channels.first;
+      expect(first.channelName, 'ＮＨＫ総合・東京');
+      expect(first.channelNr, 10110);
+      // The REGZA's channel ids are opaque: no ARIB identity.
+      expect(first.networkId, isNull);
+      expect(first.transportStreamId, isNull);
+      expect(first.serviceId, isNull);
+      expect(first.originalRes?.dtcpHost, '192.168.0.20');
+      expect(first.originalRes?.dtcpPort, 58293);
+      // The walk went down the tuner chain and the recordings
+      // folders to the depth bound, and no further: the
+      // series folders one level below the recordings list
+      // (level 4) are never browsed.
+      expect(requested, contains('root/video/LIVE_TUNER/TB/'));
+      expect(requested,
+          contains('root/video/RD_00020000/RD_00020001/'));
+      expect(
+        requested.where(
+            (id) => id.startsWith('root/video/RD_00020000/RD_00020001/R')),
+        isEmpty,
+      );
+    });
+
+    test('a band below the depth bound is not found', () async {
+      String container(String id, String childId) => _didl(
+            '<container id="$childId" parentID="$id">'
+            '<dc:title>c</dc:title>'
+            '<upnp:class>object.container</upnp:class>'
+            '</container>',
+          );
+      final channel = _didl(
+        '<item id="ch1" parentID="D">'
+        '<dc:title>番組</dc:title>'
+        '<upnp:class>object.item.videoItem.videoBroadcast</upnp:class>'
+        '<res protocolInfo="http-get:*:application/x-dtcp1;'
+        'DTCP1HOST=192.0.2.40;DTCP1PORT=50000">'
+        'http://192.0.2.40/ch</res>'
+        '</item>',
+      );
+      final pages = {
+        '0': container('0', 'A'),
+        'A': container('A', 'B'),
+        'B': container('B', 'C'),
+        'C': container('C', 'D'),
+        'D': channel,
+      };
+      final client = MockClient((req) async {
+        if (req.method == 'GET') {
+          return http.Response(
+            _fixture('upnp_description_dbrt1007.xml'),
+            200,
+            headers: {'content-type': 'text/xml; charset=utf-8'},
+          );
+        }
+        final objectId = RegExp(r'<ObjectID>([^<]*)</ObjectID>')
+            .firstMatch(req.body)
+            ?.group(1);
+        final didl = pages[objectId] ?? _didl('');
+        final doc = parseDidl(didl, 'test');
+        return http.Response(
+          _browseResponse(didl,
+              totalMatches: doc.containers.length + doc.items.length),
+          200,
+          headers: {'content-type': 'text/xml; charset=utf-8'},
+        );
+      });
+      final catalog = GenericLiveCatalogService(
+        registration: regza,
+        discovery: SsdpDiscoveryService(client: client),
+        soap: SoapTransport(client: client),
+      );
+      expect(await catalog.listLiveChannels(), isEmpty);
+    });
+  });
+
   group('res selection with vendor mobile variants', () {
     TitleRes res(String? quality) => TitleRes(
           url: quality == null
