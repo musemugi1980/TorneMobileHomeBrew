@@ -390,26 +390,23 @@ void main() {
     expect(bands.single.channels.last.channelName, '局4');
   });
 
-  group('hasLiveBand (the registration proof)', () {
-    DlnaMetadataService metadata(MockClient client) => DlnaMetadataService(
-          soap: SoapTransport(client: client),
-          controlUrl: Uri.parse('http://192.0.2.30/cds'),
-        );
-
+  group('remembered band locations', () {
     MockClient clientFor(
       Map<String, String> pages, {
       required List<String> requested,
-      required List<String> counts,
     }) =>
         MockClient((req) async {
+          if (req.method == 'GET') {
+            return http.Response(
+              _fixture('upnp_description_xa401.xml'),
+              200,
+              headers: {'content-type': 'text/xml; charset=utf-8'},
+            );
+          }
           final objectId = RegExp(r'<ObjectID>([^<]*)</ObjectID>')
               .firstMatch(req.body)
               ?.group(1);
           requested.add(objectId ?? '');
-          counts.add(RegExp(r'<RequestedCount>([^<]*)</RequestedCount>')
-                  .firstMatch(req.body)
-                  ?.group(1) ??
-              '');
           final didl = pages[objectId] ?? _didl('');
           final doc = parseDidl(didl, 'test');
           return http.Response(
@@ -420,55 +417,55 @@ void main() {
           );
         });
 
-    test('stops at the first band, reading first pages only', () async {
+    GenericLiveCatalogService catalogFor(
+      RegisteredGenericDtcp reg,
+      MockClient client,
+    ) =>
+        GenericLiveCatalogService(
+          registration: reg,
+          discovery: SsdpDiscoveryService(client: client),
+          soap: SoapTransport(client: client),
+        );
+
+    test('goes straight to the remembered bands, no walk', () async {
       final requested = <String>[];
-      final counts = <String>[];
+      final client = clientFor(
+        {'0/tb': _fixture('didl_xa401_tb.xml')},
+        requested: requested,
+      );
+      final reg = registration.withLiveBands(const [
+        GenericLiveBandRef(containerId: '0/tb', title: '地上デジタル'),
+      ]);
+      var walked = false;
+      final bands = await catalogFor(reg, client).listLiveChannels(
+        onWalked: (_) async => walked = true,
+      );
+      expect(requested, ['0/tb']);
+      expect(walked, isFalse);
+      expect(bands, hasLength(1));
+      expect(bands.single.title, '地上デジタル');
+      expect(bands.single.channels, hasLength(5));
+    });
+
+    test('a stale remembered band falls back to the walk', () async {
+      final requested = <String>[];
       final client = clientFor(
         {
           '0': _fixture('didl_xa401_root.xml'),
           '0/tb': _fixture('didl_xa401_tb.xml'),
         },
         requested: requested,
-        counts: counts,
       );
-      expect(await hasLiveBand(metadata(client)), isTrue);
-      // Root, then the level-1 containers in listed order up
-      // to the terrestrial band; BS / remux are never read.
-      expect(requested, ['0', '0/rec', '0/tb']);
-      expect(counts, everyElement('500'));
-    });
-
-    test('reaches the REGZA band without walking the whole tree',
-        () async {
-      final requested = <String>[];
-      final counts = <String>[];
-      final client = clientFor(
-        {
-          '0': _fixture('didl_dbrt1007_root.xml'),
-          'root/video/': _fixture('didl_dbrt1007_video.xml'),
-          'root/video/RD_00020000/': _fixture('didl_dbrt1007_hdd.xml'),
-          'root/video/LIVE_TUNER/':
-              _fixture('didl_dbrt1007_live_tuner.xml'),
-          'root/video/LIVE_TUNER/TB/': _fixture('didl_dbrt1007_tb.xml'),
-        },
-        requested: requested,
-        counts: counts,
+      final reg = registration.withLiveBands(const [
+        GenericLiveBandRef(containerId: '0/old', title: '旧'),
+      ]);
+      List<LiveBand>? walkedBands;
+      final bands = await catalogFor(reg, client).listLiveChannels(
+        onWalked: (b) async => walkedBands = b,
       );
-      expect(await hasLiveBand(metadata(client)), isTrue);
-      expect(requested.last, 'root/video/LIVE_TUNER/TB/');
-      expect(requested.length, lessThanOrEqualTo(10));
-      expect(requested, isNot(contains('root/video/LIVE_TUNER/BS/')));
-    });
-
-    test('false when no band exists', () async {
-      final requested = <String>[];
-      final counts = <String>[];
-      final client = clientFor(
-        {'0': _fixture('didl_xa401_root.xml')},
-        requested: requested,
-        counts: counts,
-      );
-      expect(await hasLiveBand(metadata(client)), isFalse);
+      expect(requested, contains('0'));
+      expect(bands.single.containerId, '0/tb');
+      expect(walkedBands?.single.containerId, '0/tb');
     });
   });
 

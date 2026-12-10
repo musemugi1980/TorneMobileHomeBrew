@@ -167,6 +167,10 @@ void main() {
       expect(reg.friendlyName, startsWith('J:COM LINK XA401'));
       expect(reg.descriptionUrl, _descriptionUrl.toString());
       expect(reg.registeredAt, isNotNull);
+      // The band locations are remembered for the catalog.
+      expect(reg.liveBands, hasLength(1));
+      expect(reg.liveBands.single.containerId, '0/tb');
+      expect(reg.liveBands.single.title, '地上デジタル');
     });
 
     test('succeeds for the REGZA DBR-T1007 (bands three levels down)',
@@ -212,6 +216,45 @@ void main() {
       expect(reg.manufacturer, 'TOSHIBA');
       expect(reg.udn, 'uuid:a8231256-5b56-11e1-8c6f-ec21e5330266');
       expect(reg.descriptionUrl, 'http://192.0.2.40/description.xml');
+      // Only the terrestrial band is served by this fixture
+      // set; its location is remembered for the catalog.
+      expect(reg.liveBands, hasLength(1));
+      expect(reg.liveBands.single.containerId,
+          'root/video/LIVE_TUNER/TB/');
+      expect(reg.liveBands.single.title, '地上デジタル');
+    });
+
+    test('the remembered band locations survive a JSON round trip', () {
+      const reg = RegisteredGenericDtcp(
+        host: '192.0.2.40',
+        udn: 'uuid:regza-1',
+        friendlyName: 'DBR-T1007',
+        modelName: 'DBRT7',
+        manufacturer: 'TOSHIBA',
+        descriptionUrl: 'http://192.0.2.40/description.xml',
+        liveBands: [
+          GenericLiveBandRef(
+            containerId: 'root/video/LIVE_TUNER/TB/',
+            title: '地上デジタル',
+          ),
+          GenericLiveBandRef(
+            containerId: 'root/video/LIVE_TUNER/BS/',
+            title: 'ＢＳデジタル',
+          ),
+        ],
+      );
+      final restored = RegisteredGenericDtcp.fromJson(reg.toJson());
+      expect(restored.liveBands, hasLength(2));
+      expect(restored.liveBands[1].containerId,
+          'root/video/LIVE_TUNER/BS/');
+      expect(restored.liveBands[1].title, 'ＢＳデジタル');
+      // A record written before the field existed reads as
+      // no remembered locations.
+      final legacy = RegisteredGenericDtcp.fromJson({
+        'host': '192.0.2.40',
+        'descriptionUrl': 'http://192.0.2.40/description.xml',
+      });
+      expect(legacy.liveBands, isEmpty);
     });
 
     test('rejects a device with no live band', () async {

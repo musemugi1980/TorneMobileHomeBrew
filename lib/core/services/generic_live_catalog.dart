@@ -11,12 +11,17 @@
 /// channels is a band and is not descended into, so the walk
 /// stays on the live side of the tree — the recordings
 /// library that shares it is never entered beyond the depth
-/// bound. Both readers share the band definition, the
-/// bounds and the first-page traversal: the registration
-/// proof ([hasLiveBand]) stops at the first band, and the
-/// catalog ([browseLiveBands]) collects them all, reading
-/// each band fully for its complete channel list. Neither
-/// may wait on a recorder's whole library tree.
+/// bound.
+///
+/// Traversal reads only the first page of each container,
+/// and the band locations it finds are remembered in the
+/// registration record: the catalog goes straight to the
+/// remembered bands on later opens and walks only when
+/// nothing is remembered (or a remembered band no longer
+/// serves channels). Even the first-page walk is slow on a
+/// real recorder — every Browse is a device round trip and
+/// the tree carries the whole library — so it must not be
+/// the per-open cost (field reports, 2026-12-10).
 library;
 
 import '../errors.dart';
@@ -39,27 +44,18 @@ const int genericLiveBandMaxDepth = 3;
 /// need well under twenty.
 const int genericLiveBandMaxBrowses = 64;
 
-/// Walks the container tree under [rootId] and collects the
-/// live bands in device order (breadth-first, each level in
-/// listed order).
-///
-/// Traversal reads only the first page of each container:
-/// a container whose first page holds live channel items is
-/// a band, and only then is it read fully (the complete
-/// channel list); a container holding non-channel items is
-/// a library leaf and is not descended into; a container
-/// holding only sub-containers is a branch and the walk
-/// descends. Fully paging every container made the walk
-/// crawl on the real DBR-T1007 (the recordings library and
-/// the computed genre views share the tree; the TV tab never
-/// finished loading, field report 2026-12-10) — with this
-/// shape the whole walk is a handful of single calls plus
-/// one full read per band.
-Future<List<LiveBand>> browseLiveBands(
+/// Walks the container tree under [rootId] breadth-first
+/// and returns the band containers in device order (each
+/// level in listed order). A container whose first page
+/// holds live channel items is a band; a container holding
+/// non-channel items is a library leaf and is not descended
+/// into; a container holding only sub-containers is a
+/// branch and the walk descends.
+Future<List<DidlContainer>> browseLiveBandContainers(
   DlnaMetadataService metadata, {
   String rootId = '0',
 }) async {
-  final bands = <LiveBand>[];
+  final bands = <DidlContainer>[];
   var browses = 0;
   Future<DidlDocument?> browsePage(String id) async {
     if (browses >= genericLiveBandMaxBrowses) return null;
@@ -80,21 +76,7 @@ Future<List<LiveBand>> browseLiveBands(
       final page = await browsePage(container.id);
       if (page == null) return bands;
       if (page.items.any(isLiveChannelItem)) {
-        // A band: read it fully for the complete channel
-        // list (the first page only proves it is one).
-        if (browses >= genericLiveBandMaxBrowses) return bands;
-        browses++;
-        final full = await metadata.browse(container.id);
-        bands.add(
-          LiveBand(
-            containerId: container.id,
-            title: container.title,
-            channels: [
-              for (final item in full.items)
-                if (isLiveChannelItem(item)) liveChannelFromDidl(item),
-            ],
-          ),
-        );
+        bands.add(container);
       } else if (page.items.isEmpty && depth < genericLiveBandMaxDepth) {
         next.addAll(page.containers);
       }
@@ -106,53 +88,42 @@ Future<List<LiveBand>> browseLiveBands(
   return bands;
 }
 
-/// The registration proof's walk: breadth-first like
-/// [browseLiveBands] over the same bounds, but reads only
-/// the first page of each container and returns as soon as
-/// one band is found. The full walk proved far too slow on
-/// the real DBR-T1007 (its level-3 containers include the
-/// recordings library and the computed genre views; the
-/// registration button stayed disabled for the whole walk,
-/// field report 2026-12-10), while the proof answers in
-/// about ten Browse calls. The trade-off: a branch whose
-/// child containers appear only beyond a container's first
-/// page is missed — the measured devices list a handful of
-/// containers per level, far under one page.
-Future<bool> hasLiveBand(
+/// Reads one band container fully (all pages) into a
+/// [LiveBand]: the complete channel list.
+Future<LiveBand> _readBand(
+  DlnaMetadataService metadata,
+  String containerId,
+  String title,
+) async {
+  final full = await metadata.browse(containerId);
+  return LiveBand(
+    containerId: containerId,
+    title: title,
+    channels: [
+      for (final item in full.items)
+        if (isLiveChannelItem(item)) liveChannelFromDidl(item),
+    ],
+  );
+}
+
+/// Walks the tree and reads every band fully: the catalog's
+/// fallback when no band locations are remembered.
+Future<List<LiveBand>> browseLiveBands(
   DlnaMetadataService metadata, {
   String rootId = '0',
 }) async {
-  var browses = 0;
-  Future<DidlDocument?> browse(String id) async {
-    if (browses >= genericLiveBandMaxBrowses) return null;
-    browses++;
-    return metadata.browsePage(id);
-  }
-
-  final root = await browse(rootId);
-  if (root == null) return false;
-  var level = root.containers;
-  for (
-    var depth = 1;
-    level.isNotEmpty && depth <= genericLiveBandMaxDepth;
-    depth++
-  ) {
-    final next = <DidlContainer>[];
-    for (final container in level) {
-      final doc = await browse(container.id);
-      if (doc == null) return false;
-      if (doc.items.any(isLiveChannelItem)) return true;
-      if (depth < genericLiveBandMaxDepth) next.addAll(doc.containers);
-    }
-    level = next;
-  }
-  return false;
+  final containers = await browseLiveBandContainers(metadata, rootId: rootId);
+  return [
+    for (final container in containers)
+      await _readBand(metadata, container.id, container.title),
+  ];
 }
 
 /// LiveCatalogService implementation for generic DTCP-IP
 /// devices: describe the registered device afresh (its
-/// stored description URL is the way back) and read the
-/// bands with [browseLiveBands].
+/// stored description URL is the way back), then read the
+/// bands — directly from the remembered locations when the
+/// registration carries them, by the walk otherwise.
 class GenericLiveCatalogService implements LiveCatalogService {
   GenericLiveCatalogService({
     required this.registration,
@@ -164,8 +135,15 @@ class GenericLiveCatalogService implements LiveCatalogService {
   final GenericDtcpDiscoveryService discovery;
   final SoapTransport _soap;
 
+  /// [onWalked] is awaited with the bands when the walk ran
+  /// (the remembered locations were missing or stale), so
+  /// the caller can refresh the registration record's
+  /// remembered locations from them before the bands are
+  /// handed to the UI.
   @override
-  Future<List<LiveBand>> listLiveChannels() async {
+  Future<List<LiveBand>> listLiveChannels({
+    Future<void> Function(List<LiveBand> bands)? onWalked,
+  }) async {
     final device =
         await discovery.describe(Uri.parse(registration.descriptionUrl));
     final cdsUrl = device.controlUrl(contentDirectoryServiceType);
@@ -176,6 +154,24 @@ class GenericLiveCatalogService implements LiveCatalogService {
       );
     }
     final metadata = DlnaMetadataService(soap: _soap, controlUrl: cdsUrl);
-    return browseLiveBands(metadata);
+    final remembered = registration.liveBands;
+    if (remembered.isNotEmpty) {
+      final bands = <LiveBand>[];
+      var allHit = true;
+      for (final ref in remembered) {
+        final band = await _readBand(metadata, ref.containerId, ref.title);
+        if (band.channels.isEmpty) {
+          allHit = false;
+          break;
+        }
+        bands.add(band);
+      }
+      if (allHit) return bands;
+      // A remembered band no longer serves channels: the
+      // tree changed, so fall through to the walk.
+    }
+    final bands = await browseLiveBands(metadata);
+    if (onWalked != null) await onWalked(bands);
+    return bands;
   }
 }

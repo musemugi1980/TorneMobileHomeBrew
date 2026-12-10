@@ -2,9 +2,10 @@
 /// (docs/generic-dtcp-live-design.md sections 2 / 3).
 ///
 /// Registration proof is the read-only ContentDirectory band
-/// walk's fast variant (hasLiveBand: first page per
-/// container, stop at the first band): at least one live
-/// band must exist. Nothing on the device changes, and the
+/// walk: at least one live band must exist. The walk also
+/// locates every band, and the locations are remembered in
+/// the registration record so later catalog reads skip the
+/// walk entirely. Nothing on the device changes, and the
 /// persisted record holds no secrets.
 library;
 
@@ -12,6 +13,7 @@ import 'package:http/http.dart' as http;
 
 import '../errors.dart';
 import '../models/device.dart';
+import '../models/didl.dart';
 import '../transport/soap_transport.dart';
 import 'discovery.dart';
 import 'generic_live_catalog.dart';
@@ -30,9 +32,10 @@ class BrowseGenericDtcpRegistrationService
   final SoapTransport _soap;
   final GenericDtcpDiscoveryService _describer;
 
-  /// The live-band proof: the fast band walk finds at least
-  /// one band on this device.
-  Future<bool> _hasLiveBand(NasneDevice device) async {
+  /// The live-band walk over [device]'s ContentDirectory:
+  /// the band containers it finds (empty when the device
+  /// serves no live channels).
+  Future<List<DidlContainer>> _liveBandContainers(NasneDevice device) async {
     final cdsUrl = device.controlUrl(contentDirectoryServiceType);
     if (cdsUrl == null) {
       throw NasneError.validation(
@@ -41,7 +44,7 @@ class BrowseGenericDtcpRegistrationService
       );
     }
     final metadata = DlnaMetadataService(soap: _soap, controlUrl: cdsUrl);
-    return hasLiveBand(metadata);
+    return browseLiveBandContainers(metadata);
   }
 
   @override
@@ -55,7 +58,8 @@ class BrowseGenericDtcpRegistrationService
     }
     // Throws NasneError (http / soapFault / unreachable) when the
     // device does not answer the Browse calls.
-    if (!await _hasLiveBand(device)) {
+    final bands = await _liveBandContainers(device);
+    if (bands.isEmpty) {
       throw NasneError.validation(
         'generic:register',
         'no live band found (no videoBroadcast channel items)',
@@ -68,6 +72,10 @@ class BrowseGenericDtcpRegistrationService
       modelName: device.modelName,
       manufacturer: device.manufacturer,
       descriptionUrl: device.descriptionUrl.toString(),
+      liveBands: [
+        for (final band in bands)
+          GenericLiveBandRef(containerId: band.id, title: band.title),
+      ],
       serialNumber: device.serialNumber,
       registeredAt: DateTime.now(),
     );
@@ -97,7 +105,7 @@ class BrowseGenericDtcpRegistrationService
       return false;
     }
     try {
-      return await _hasLiveBand(device);
+      return (await _liveBandContainers(device)).isNotEmpty;
     } on NasneError catch (e) {
       if (e.category == NasneErrorCategory.http ||
           e.category == NasneErrorCategory.soapFault) {

@@ -816,12 +816,42 @@ final pixelaLiveChannelsProvider =
     );
 
 /// A generic DTCP-IP device's live bands and channels
-/// (docs/generic-dtcp-live-design.md section 4).
+/// (docs/generic-dtcp-live-design.md section 4). When the
+/// catalog had to walk for them, the found band locations
+/// are written back into the registration record, so the
+/// next open goes straight to the bands.
 final genericLiveChannelsProvider =
-    FutureProvider.family<List<LiveBand>, RegisteredGenericDtcp>(
-      (ref, reg) =>
-          ref.watch(genericLiveCatalogProvider(reg)).listLiveChannels(),
-    );
+    FutureProvider.family<List<LiveBand>, RegisteredGenericDtcp>((
+      ref,
+      reg,
+    ) async {
+      final bands = await ref
+          .watch(genericLiveCatalogProvider(reg))
+          .listLiveChannels(
+            onWalked: (walked) async {
+              final refs = [
+                for (final band in walked)
+                  GenericLiveBandRef(
+                    containerId: band.containerId,
+                    title: band.title,
+                  ),
+              ];
+              final changed =
+                  refs.length != reg.liveBands.length ||
+                  refs.indexed.any(
+                    (e) =>
+                        e.$2.containerId != reg.liveBands[e.$1].containerId ||
+                        e.$2.title != reg.liveBands[e.$1].title,
+                  );
+              if (changed) {
+                await ref
+                    .read(genericDtcpRegistrationsProvider.notifier)
+                    .add(reg.withLiveBands(refs));
+              }
+            },
+          );
+      return bands;
+    });
 
 /// A PIXELA tuner's programme guide (design section 9): the
 /// per-TS EPG databases converted to the shared guide model.
