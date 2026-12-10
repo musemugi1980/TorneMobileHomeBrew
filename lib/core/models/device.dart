@@ -233,6 +233,32 @@ class RegisteredPixela {
 /// 2026-12-10), so the URL captured from the SSDP LOCATION at
 /// discovery time is the only reliable way back to the device
 /// for re-verification and, later, browsing and playback.
+/// One live band's location on a generic DTCP-IP device: the
+/// ContentDirectory container that holds its channels, as
+/// found by the band walk. Remembered in the registration
+/// record so the live catalog can go straight to the bands
+/// instead of walking the container tree on every open —
+/// the walk is slow on real recorders, whose trees carry
+/// the whole recordings library (field reports, 2026-12-10).
+class GenericLiveBandRef {
+  const GenericLiveBandRef({required this.containerId, required this.title});
+
+  final String containerId;
+  final String title;
+
+  Map<String, dynamic> toJson() => {
+        'containerId': containerId,
+        'title': title,
+      };
+
+  factory GenericLiveBandRef.fromJson(Map<String, dynamic> json) {
+    return GenericLiveBandRef(
+      containerId: reqString(json, 'containerId', 'store:GenericLiveBandRef'),
+      title: optString(json, 'title') ?? '',
+    );
+  }
+}
+
 class RegisteredGenericDtcp {
   const RegisteredGenericDtcp({
     required this.host,
@@ -243,6 +269,7 @@ class RegisteredGenericDtcp {
     required this.descriptionUrl,
     this.serialNumber,
     this.registeredAt,
+    this.liveBands = const [],
   });
 
   final String host;
@@ -258,6 +285,29 @@ class RegisteredGenericDtcp {
   final String? serialNumber;
   final DateTime? registeredAt;
 
+  /// The live band locations the band walk found, remembered
+  /// at registration (and refreshed whenever a catalog walk
+  /// runs). Empty when the record predates the field or no
+  /// walk has completed yet; the catalog then walks once and
+  /// fills it in.
+  final List<GenericLiveBandRef> liveBands;
+
+  /// A copy of this record with the remembered band
+  /// locations replaced.
+  RegisteredGenericDtcp withLiveBands(List<GenericLiveBandRef> bands) {
+    return RegisteredGenericDtcp(
+      host: host,
+      udn: udn,
+      friendlyName: friendlyName,
+      modelName: modelName,
+      manufacturer: manufacturer,
+      descriptionUrl: descriptionUrl,
+      serialNumber: serialNumber,
+      registeredAt: registeredAt,
+      liveBands: bands,
+    );
+  }
+
   Map<String, dynamic> toJson() => {
         'host': host,
         'udn': udn,
@@ -268,6 +318,8 @@ class RegisteredGenericDtcp {
         if (serialNumber != null) 'serialNumber': serialNumber,
         if (registeredAt != null)
           'registeredAt': registeredAt!.toIso8601String(),
+        if (liveBands.isNotEmpty)
+          'liveBands': [for (final band in liveBands) band.toJson()],
       };
 
   factory RegisteredGenericDtcp.fromJson(Map<String, dynamic> json) {
@@ -283,6 +335,14 @@ class RegisteredGenericDtcp {
       registeredAt: switch (optString(json, 'registeredAt')) {
         null => null,
         final s => DateTime.tryParse(s),
+      },
+      liveBands: switch (json['liveBands']) {
+        final List list => [
+            for (final entry in list)
+              if (entry is Map<String, dynamic>)
+                GenericLiveBandRef.fromJson(entry),
+          ],
+        _ => const [],
       },
     );
   }

@@ -1,0 +1,20 @@
+<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dlna="urn:schemas-dlna-org:metadata-1-0/" xmlns:dixim="urn:schemas-digion-com:metadata-1-0/dixim/DIDL-Lite/" xmlns:microsoft="urn:schemas-microsoft-com:WMPNSS-1-0/" xmlns:lamprey="http://www.lampreynetworks.com/schema/lamprey_1.0/" xmlns:arib="urn:schemas-arib-or-jp:elements-1-0/" xmlns:dtcp="urn:schemas-dtcp-com:metadata-1-0/" xmlns:dlpa="urn:schemas-dlpa-jp:metadata-1-0/" xmlns:jlabs="urn:schemas-jlabs-or-jp:metadata-1-0/" xmlns:xsrs="urn:schemas-xsrs-org:metadata-1-0/x_srs/" xmlns:regza="urn:schemas-toshiba-co-jp:regzadata-1-0/" xmlns:edit="urn:schemas-toshiba-co-jp:editmetadata-1-0/" xmlns:sptv="urn:schemas-skyperfectv-co-jp:elements-1-0/">
+<container id="root/video/LIVE_TUNER/TB/" parentID="root/video/LIVE_TUNER/" restricted="1" childCount="32">
+<dc:title>地上デジタル</dc:title>
+<upnp:class>object.container</upnp:class>
+<arib:objectType>ARIB_TB</arib:objectType>
+<upnp:containerUpdateID>2209558</upnp:containerUpdateID>
+</container>
+<container id="root/video/LIVE_TUNER/BS/" parentID="root/video/LIVE_TUNER/" restricted="1" childCount="43">
+<dc:title>ＢＳデジタル</dc:title>
+<upnp:class>object.container</upnp:class>
+<arib:objectType>ARIB_BS</arib:objectType>
+<upnp:containerUpdateID>2209602</upnp:containerUpdateID>
+</container>
+<container id="root/video/LIVE_TUNER/CS/" parentID="root/video/LIVE_TUNER/" restricted="1" childCount="55">
+<dc:title>１１０度ＣＳ</dc:title>
+<upnp:class>object.container</upnp:class>
+<arib:objectType>ARIB_CS</arib:objectType>
+<upnp:containerUpdateID>2209658</upnp:containerUpdateID>
+</container>
+</DIDL-Lite>

@@ -1,0 +1,27 @@
+<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dlna="urn:schemas-dlna-org:metadata-1-0/" xmlns:dixim="urn:schemas-digion-com:metadata-1-0/dixim/DIDL-Lite/" xmlns:microsoft="urn:schemas-microsoft-com:WMPNSS-1-0/" xmlns:lamprey="http://www.lampreynetworks.com/schema/lamprey_1.0/" xmlns:arib="urn:schemas-arib-or-jp:elements-1-0/" xmlns:dtcp="urn:schemas-dtcp-com:metadata-1-0/" xmlns:dlpa="urn:schemas-dlpa-jp:metadata-1-0/" xmlns:jlabs="urn:schemas-jlabs-or-jp:metadata-1-0/" xmlns:xsrs="urn:schemas-xsrs-org:metadata-1-0/x_srs/" xmlns:regza="urn:schemas-toshiba-co-jp:regzadata-1-0/" xmlns:edit="urn:schemas-toshiba-co-jp:editmetadata-1-0/" xmlns:sptv="urn:schemas-skyperfectv-co-jp:elements-1-0/">
+<container id="root/video/RD_00020000/RD_00020001/RD_00020002/" parentID="root/video/RD_00020000/RD_00020001/" restricted="1" childCount="250">
+<dc:title>すべて</dc:title>
+<upnp:class>object.container</upnp:class>
+<upnp:containerUpdateID>2209046</upnp:containerUpdateID>
+</container>
+<container id="root/video/RD_00020000/RD_00020001/GENRE/" parentID="root/video/RD_00020000/RD_00020001/" restricted="1" childCount="9">
+<dc:title>ジャンル</dc:title>
+<upnp:class>object.container</upnp:class>
+<upnp:containerUpdateID>19</upnp:containerUpdateID>
+</container>
+<container id="root/video/RD_00020000/RD_00020001/RD_00020003/" parentID="root/video/RD_00020000/RD_00020001/" restricted="1" childCount="0">
+<dc:title>ワンピース</dc:title>
+<upnp:containerUpdateID>2209353</upnp:containerUpdateID>
+<upnp:class>object.container</upnp:class>
+</container>
+<container id="root/video/RD_00020000/RD_00020001/RD_00020004/" parentID="root/video/RD_00020000/RD_00020001/" restricted="1" childCount="13">
+<dc:title>ＵＱ　ＨＯＬＤＥＲ！～魔法先生ネギま！２～　</dc:title>
+<upnp:containerUpdateID>2209355</upnp:containerUpdateID>
+<upnp:class>object.container</upnp:class>
+</container>
+<container id="root/video/RD_00020000/RD_00020001/RD_00020008/" parentID="root/video/RD_00020000/RD_00020001/" restricted="1" childCount="13">
+<dc:title>オーバーロードⅡ</dc:title>
+<upnp:containerUpdateID>2209363</upnp:containerUpdateID>
+<upnp:class>object.container</upnp:class>
+</container>
+</DIDL-Lite>

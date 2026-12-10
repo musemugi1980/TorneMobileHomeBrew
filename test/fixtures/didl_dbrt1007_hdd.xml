@@ -1,0 +1,17 @@
+<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dlna="urn:schemas-dlna-org:metadata-1-0/" xmlns:dixim="urn:schemas-digion-com:metadata-1-0/dixim/DIDL-Lite/" xmlns:microsoft="urn:schemas-microsoft-com:WMPNSS-1-0/" xmlns:lamprey="http://www.lampreynetworks.com/schema/lamprey_1.0/" xmlns:arib="urn:schemas-arib-or-jp:elements-1-0/" xmlns:dtcp="urn:schemas-dtcp-com:metadata-1-0/" xmlns:dlpa="urn:schemas-dlpa-jp:metadata-1-0/" xmlns:jlabs="urn:schemas-jlabs-or-jp:metadata-1-0/" xmlns:xsrs="urn:schemas-xsrs-org:metadata-1-0/x_srs/" xmlns:regza="urn:schemas-toshiba-co-jp:regzadata-1-0/" xmlns:edit="urn:schemas-toshiba-co-jp:editmetadata-1-0/" xmlns:sptv="urn:schemas-skyperfectv-co-jp:elements-1-0/">
+<container id="root/video/RD_00020000/RD_00020001/" parentID="root/video/RD_00020000/" restricted="1" childCount="21">
+<dc:title>録画番組</dc:title>
+<upnp:class>object.container</upnp:class>
+<upnp:containerUpdateID>2207702</upnp:containerUpdateID>
+</container>
+<container id="root/video/RD_00020000/RD_00020066/" parentID="root/video/RD_00020000/" restricted="1" childCount="21">
+<dc:title>プレイリスト</dc:title>
+<upnp:class>object.container</upnp:class>
+<upnp:containerUpdateID>2207703</upnp:containerUpdateID>
+</container>
+<container id="root/video/RD_00020000/RD_000200CB/" parentID="root/video/RD_00020000/" restricted="1" childCount="0">
+<dc:title>持ち出し番組</dc:title>
+<upnp:class>object.container</upnp:class>
+<upnp:containerUpdateID>7</upnp:containerUpdateID>
+</container>
+</DIDL-Lite>

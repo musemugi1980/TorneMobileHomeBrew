@@ -1,0 +1,6 @@
+<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dlna="urn:schemas-dlna-org:metadata-1-0/" xmlns:dixim="urn:schemas-digion-com:metadata-1-0/dixim/DIDL-Lite/" xmlns:microsoft="urn:schemas-microsoft-com:WMPNSS-1-0/" xmlns:lamprey="http://www.lampreynetworks.com/schema/lamprey_1.0/" xmlns:arib="urn:schemas-arib-or-jp:elements-1-0/" xmlns:dtcp="urn:schemas-dtcp-com:metadata-1-0/" xmlns:dlpa="urn:schemas-dlpa-jp:metadata-1-0/" xmlns:jlabs="urn:schemas-jlabs-or-jp:metadata-1-0/" xmlns:xsrs="urn:schemas-xsrs-org:metadata-1-0/x_srs/" xmlns:regza="urn:schemas-toshiba-co-jp:regzadata-1-0/" xmlns:edit="urn:schemas-toshiba-co-jp:editmetadata-1-0/" xmlns:sptv="urn:schemas-skyperfectv-co-jp:elements-1-0/">
+<container id="root/video/" parentID="0" restricted="1" childCount="3">
+<dc:title>VIDEO</dc:title>
+<upnp:class>object.container</upnp:class>
+<upnp:containerUpdateID>2209525</upnp:containerUpdateID>
+</container></DIDL-Lite>
