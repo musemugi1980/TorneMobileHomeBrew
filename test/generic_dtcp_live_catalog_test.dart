@@ -298,6 +298,98 @@ void main() {
     });
   });
 
+  test('the walk reads library folders once and bands fully', () async {
+    String envelope(String didl, int returned, int total) =>
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">'
+        '<s:Body>'
+        '<u:BrowseResponse '
+        'xmlns:u="urn:schemas-upnp-org:service:ContentDirectory:1">'
+        '<Result>${_escapeXml(didl)}</Result>'
+        '<NumberReturned>$returned</NumberReturned>'
+        '<TotalMatches>$total</TotalMatches>'
+        '<UpdateID>0</UpdateID>'
+        '</u:BrowseResponse>'
+        '</s:Body></s:Envelope>';
+    String channelItem(int n) =>
+        '<item id="band/ch$n" parentID="band">'
+        '<dc:title>番組$n</dc:title>'
+        '<upnp:class>object.item.videoItem.videoBroadcast</upnp:class>'
+        '<upnp:channelName>局$n</upnp:channelName>'
+        '<res protocolInfo="http-get:*:application/x-dtcp1;'
+        'DTCP1HOST=192.0.2.30;DTCP1PORT=50000">'
+        'http://192.0.2.30/ch$n</res>'
+        '</item>';
+    final root = _didl(
+      '<container id="lib" parentID="0">'
+      '<dc:title>ライブラリ</dc:title>'
+      '<upnp:class>object.container</upnp:class>'
+      '</container>'
+      '<container id="band" parentID="0">'
+      '<dc:title>地上デジタル</dc:title>'
+      '<upnp:class>object.container</upnp:class>'
+      '</container>',
+    );
+    final libPage = _didl([
+      for (var i = 0; i < 5; i++)
+        '<item id="lib/r$i" parentID="lib">'
+            '<dc:title>録画$i</dc:title>'
+            '<upnp:class>object.item.videoItem</upnp:class>'
+            '</item>',
+    ].join());
+    var libCalls = 0;
+    var bandCalls = 0;
+    final client = MockClient((req) async {
+      if (req.method == 'GET') {
+        return http.Response(
+          _fixture('upnp_description_xa401.xml'),
+          200,
+          headers: {'content-type': 'text/xml; charset=utf-8'},
+        );
+      }
+      final objectId = RegExp(r'<ObjectID>([^<]*)</ObjectID>')
+          .firstMatch(req.body)
+          ?.group(1);
+      final start = int.parse(RegExp(r'<StartingIndex>([^<]*)</StartingIndex>')
+              .firstMatch(req.body)
+              ?.group(1) ??
+          '0');
+      http.Response respond(String body) => http.Response(
+            body,
+            200,
+            headers: {'content-type': 'text/xml; charset=utf-8'},
+          );
+      return switch (objectId) {
+        '0' => respond(envelope(root, 2, 2)),
+        // A deep library: every page claims a thousand
+        // matches. A full walk would keep paging it; the
+        // traversal must read it exactly once.
+        'lib' => () {
+            libCalls++;
+            return respond(envelope(libPage, 5, 1000));
+          }(),
+        'band' => () {
+            bandCalls++;
+            return start == 0
+                ? respond(
+                    envelope(_didl(channelItem(1) + channelItem(2)), 2, 4))
+                : respond(
+                    envelope(_didl(channelItem(3) + channelItem(4)), 2, 4));
+          }(),
+        _ => respond(envelope(_didl(''), 0, 0)),
+      };
+    });
+
+    final bands = await service(client).listLiveChannels();
+
+    expect(libCalls, 1);
+    // First page (band detection) + two full-read pages.
+    expect(bandCalls, 3);
+    expect(bands, hasLength(1));
+    expect(bands.single.channels, hasLength(4));
+    expect(bands.single.channels.last.channelName, '局4');
+  });
+
   group('hasLiveBand (the registration proof)', () {
     DlnaMetadataService metadata(MockClient client) => DlnaMetadataService(
           soap: SoapTransport(client: client),

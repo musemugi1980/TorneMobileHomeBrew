@@ -11,12 +11,12 @@
 /// channels is a band and is not descended into, so the walk
 /// stays on the live side of the tree — the recordings
 /// library that shares it is never entered beyond the depth
-/// bound. Both readers share the band definition and the
-/// bounds: the catalog walks fully ([browseLiveBands]), the
-/// registration proof takes the fast variant ([hasLiveBand] —
-/// first page per container, stop at the first band), because
-/// proving existence must not wait on a recorder's whole
-/// library tree.
+/// bound. Both readers share the band definition, the
+/// bounds and the first-page traversal: the registration
+/// proof ([hasLiveBand]) stops at the first band, and the
+/// catalog ([browseLiveBands]) collects them all, reading
+/// each band fully for its complete channel list. Neither
+/// may wait on a recorder's whole library tree.
 library;
 
 import '../errors.dart';
@@ -42,19 +42,32 @@ const int genericLiveBandMaxBrowses = 64;
 /// Walks the container tree under [rootId] and collects the
 /// live bands in device order (breadth-first, each level in
 /// listed order).
+///
+/// Traversal reads only the first page of each container:
+/// a container whose first page holds live channel items is
+/// a band, and only then is it read fully (the complete
+/// channel list); a container holding non-channel items is
+/// a library leaf and is not descended into; a container
+/// holding only sub-containers is a branch and the walk
+/// descends. Fully paging every container made the walk
+/// crawl on the real DBR-T1007 (the recordings library and
+/// the computed genre views share the tree; the TV tab never
+/// finished loading, field report 2026-12-10) — with this
+/// shape the whole walk is a handful of single calls plus
+/// one full read per band.
 Future<List<LiveBand>> browseLiveBands(
   DlnaMetadataService metadata, {
   String rootId = '0',
 }) async {
   final bands = <LiveBand>[];
   var browses = 0;
-  Future<DidlDocument?> browse(String id) async {
+  Future<DidlDocument?> browsePage(String id) async {
     if (browses >= genericLiveBandMaxBrowses) return null;
     browses++;
-    return metadata.browse(id);
+    return metadata.browsePage(id);
   }
 
-  final root = await browse(rootId);
+  final root = await browsePage(rootId);
   if (root == null) return bands;
   var level = root.containers;
   for (
@@ -64,23 +77,29 @@ Future<List<LiveBand>> browseLiveBands(
   ) {
     final next = <DidlContainer>[];
     for (final container in level) {
-      final doc = await browse(container.id);
-      if (doc == null) return bands;
-      final channels = [
-        for (final item in doc.items)
-          if (isLiveChannelItem(item)) liveChannelFromDidl(item),
-      ];
-      if (channels.isNotEmpty) {
+      final page = await browsePage(container.id);
+      if (page == null) return bands;
+      if (page.items.any(isLiveChannelItem)) {
+        // A band: read it fully for the complete channel
+        // list (the first page only proves it is one).
+        if (browses >= genericLiveBandMaxBrowses) return bands;
+        browses++;
+        final full = await metadata.browse(container.id);
         bands.add(
           LiveBand(
             containerId: container.id,
             title: container.title,
-            channels: channels,
+            channels: [
+              for (final item in full.items)
+                if (isLiveChannelItem(item)) liveChannelFromDidl(item),
+            ],
           ),
         );
-      } else if (depth < genericLiveBandMaxDepth) {
-        next.addAll(doc.containers);
+      } else if (page.items.isEmpty && depth < genericLiveBandMaxDepth) {
+        next.addAll(page.containers);
       }
+      // A container holding non-channel items is a library
+      // leaf: not a band, and not descended into.
     }
     level = next;
   }
