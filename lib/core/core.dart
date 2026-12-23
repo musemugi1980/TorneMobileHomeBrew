@@ -24,6 +24,7 @@ export 'models/live_channel.dart';
 export 'models/live_status.dart';
 export 'models/pixela_recording.dart';
 export 'models/pixela_schedule.dart';
+export 'models/regza_schedule.dart';
 export 'models/schedule.dart';
 export 'models/title.dart';
 export 'jikkyo/jikkyo_channel_mapper.dart';
