@@ -76,6 +76,7 @@ export 'services/generic_live_catalog.dart';
 export 'services/generic_registration.dart';
 export 'services/pixela_recordings.dart';
 export 'services/pixela_schedules.dart';
+export 'services/regza_navi_credentials.dart';
 export 'services/registration.dart';
 export 'services/schedule_service.dart';
 export 'services/settings.dart';
