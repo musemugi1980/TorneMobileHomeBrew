@@ -16,6 +16,33 @@ import '../app/providers.dart';
 import '../app/state.dart';
 import '../core/core.dart';
 import 'dtcp_credential_screen.dart';
+import 'regza_navi_credential_screen.dart';
+
+/// The ネットdeナビ credentials tile, shown for REGZA units
+/// only (docs/regza-reservation-design.md section 3-7).
+Widget _regzaNaviCredentialTile(
+  BuildContext context,
+  WidgetRef ref,
+  RegisteredGenericDtcp reg,
+) {
+  return ListTile(
+    title: const Text('ネットdeナビ資格情報'),
+    subtitle: Text(
+      ref.watch(regzaNaviHasCredentialsProvider(reg)).when(
+            data: (has) => has ? '保存済み' : '未入力 (予約には資格情報が必要です)',
+            loading: () => '確認中…',
+            error: (_, _) => '読み込みエラー',
+          ),
+    ),
+    trailing: const Icon(Icons.chevron_right),
+    onTap: () => Navigator.push(
+      context,
+      MaterialPageRoute<void>(
+        builder: (_) => RegzaNaviCredentialScreen(registration: reg),
+      ),
+    ),
+  );
+}
 
 /// The device record as a list of tiles, shared by the home
 /// body and the detail screen.
@@ -59,6 +86,7 @@ class GenericDtcpHomeBody extends ConsumerWidget {
             ),
           ),
         ),
+        if (reg.isRegza) _regzaNaviCredentialTile(context, ref, reg),
         const Divider(),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
@@ -81,16 +109,20 @@ class GenericDtcpHomeBody extends ConsumerWidget {
 
 /// Detail screen for one registered generic DTCP-IP device,
 /// reached from the settings registration list.
-class GenericDtcpDeviceScreen extends StatelessWidget {
+class GenericDtcpDeviceScreen extends ConsumerWidget {
   const GenericDtcpDeviceScreen({super.key, required this.registration});
 
   final RegisteredGenericDtcp registration;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     return Scaffold(
       appBar: AppBar(title: Text(registration.friendlyName)),
-      body: ListView(children: _recordTiles(registration)),
+      body: ListView(children: [
+        ..._recordTiles(registration),
+        if (registration.isRegza)
+          _regzaNaviCredentialTile(context, ref, registration),
+      ]),
     );
   }
 }
