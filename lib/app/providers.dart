@@ -225,6 +225,26 @@ final pixelaScheduleServiceProvider =
   ),
 );
 
+/// The per-device ネットdeナビ credential store for REGZA
+/// devices (docs/regza-reservation-design.md section 3-7):
+/// pairs live only in the OS vault.
+final regzaNaviCredentialStoreProvider =
+    Provider<RegzaNaviCredentialStore>(
+  (ref) => SecureRegzaNaviCredentialStore(),
+);
+
+/// The REGZA reservation service for one registered generic
+/// DTCP-IP device (docs/regza-reservation-design.md): the
+/// ネットdeナビ PHP API behind Digest authentication.
+final regzaNaviScheduleServiceProvider =
+    Provider.family<RegzaNaviScheduleService, RegisteredGenericDtcp>(
+  (ref, registration) => RegzaNaviScheduleService(
+    registration: registration,
+    credentialStore: ref.watch(regzaNaviCredentialStoreProvider),
+    client: ref.watch(httpClientProvider),
+  ),
+);
+
 /// The PIXELA recordings service (design section 11):
 /// ContentDirectory Browse, no pairing.
 final pixelaRecordingServiceProvider =
