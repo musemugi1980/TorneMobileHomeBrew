@@ -2,7 +2,8 @@
 
 状態: 設計確定 (2026-12-24、オーナー決定 §3)。
 Phase 1・2 を同日実装した (ブランチ feature/regza-reservation、
-ビルド 55)。実機検証は未実施 (§6 の手順でこれから)。
+ビルド 56。55 は main 側の PIXELA EPG 修正が使ったため
+繰り上げた)。実機検証は未実施 (§6 の手順でこれから)。
 実装は PIXELA の前例 (専用サービス + 専用画面) に倣った:
 サービスは lib/core/services/regza_navi_schedules.dart、
 画面は lib/ui/regza_schedules_screen.dart で、予約タブの
