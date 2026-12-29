@@ -152,7 +152,7 @@ class PixelaEpgDatabase {
     // parse scans for plausible headers and bounds each full
     // record by the next candidate header, as the reference
     // decoder does; a full record's text follows the last
-    // 'jpn\0' in its bounds (see the extraction below), and
+    // language block in its bounds (see the extraction below), and
     // the 2 bytes right before it carry the title/description
     // lengths the text is split by.
     // Plausibility window around the index base time (the
@@ -209,21 +209,40 @@ class PixelaEpgDatabase {
         continue;
       }
       final segEnd = n + 1 < offsets.length ? offsets[n + 1] : plain.length;
-      // The text follows the last 'jpn\0' within the record's
-      // bounds: jpn\0 itself, 3 zero bytes and 2 length bytes
-      // precede it in the plain form; records with the
-      // extended header (40 03, then an 8-byte per-record
-      // field) carry 10 more bytes before the same 2 length
-      // bytes. The field's content is not a fixed pattern
-      // (01 00 .., all zeros, a second 'jpn', event-id-like
-      // values); the 40 03 marker alone decides, as in the
-      // reference decoder.
+      // The text follows the last language block within the
+      // record's bounds: bilingual records carry a second
+      // block ('eng' or 'kor') after the 'jpn' one, and the
+      // text follows that last block — anchoring on 'jpn'
+      // alone reads the length bytes out of the second
+      // block's header and the record decodes to a single
+      // stray kanji (measured on TOKYO MX and on TV Tokyo's
+      // Korean-drama records, 2026-12-29). The tag itself,
+      // 3 zero bytes and 2 length bytes precede the text in
+      // the plain form; records with the extended header
+      // (40 03, then an 8-byte per-record field) carry 10
+      // more bytes before the same 2 length bytes. The
+      // field's content is not a fixed pattern (01 00 ..,
+      // all zeros, a second 'jpn', event-id-like values);
+      // the 40 03 marker alone decides, as in the reference
+      // decoder.
+      const langTags = [
+        [0x6a, 0x70, 0x6e], // jpn
+        [0x65, 0x6e, 0x67], // eng
+        [0x6b, 0x6f, 0x72], // kor
+      ];
       var jpn = -1;
       for (var j = segEnd - 4; j >= i; j--) {
-        if (plain[j] == 0x6a &&
-            plain[j + 1] == 0x70 &&
-            plain[j + 2] == 0x6e &&
-            plain[j + 3] == 0x00) {
+        if (plain[j + 3] != 0x00) continue;
+        var isTag = false;
+        for (final tag in langTags) {
+          if (plain[j] == tag[0] &&
+              plain[j + 1] == tag[1] &&
+              plain[j + 2] == tag[2]) {
+            isTag = true;
+            break;
+          }
+        }
+        if (isTag) {
           jpn = j;
           break;
         }
