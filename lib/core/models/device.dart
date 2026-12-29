@@ -27,6 +27,18 @@ class UpnpServiceInfo {
 /// Identification as a nasne is by description content, not by SSDP
 /// headers: the real device's SSDP response carries no USN for the DMS
 /// device (plan 11.2), so the description is the source of truth.
+/// serviceType URN of the PIXELA tuner control service. Its
+/// presence in a description identifies a PIXELA tuner across all
+/// model variants (docs/pixela-support-design.md section 2).
+const String pixelaAirTunerControlServiceType =
+    'urn:schemas-pixela.jp:service:X_AirTunerControl:1';
+
+/// serviceType URN of the standard UPnP ContentDirectory service.
+/// Its presence is what makes a media server a candidate generic
+/// DTCP-IP device (docs/generic-dtcp-live-design.md section 2).
+const String contentDirectoryServiceType =
+    'urn:schemas-upnp-org:service:ContentDirectory:1';
+
 class NasneDevice {
   const NasneDevice({
     required this.host,
@@ -36,6 +48,7 @@ class NasneDevice {
     required this.manufacturer,
     required this.udn,
     required this.services,
+    this.serialNumber,
   });
 
   /// Host name / IP address the description was fetched from.
@@ -47,10 +60,29 @@ class NasneDevice {
   final String manufacturer;
   final String udn;
 
+  /// `<serialNumber>` from the description, when the device
+  /// publishes one (PIXELA tuners do; nasne does not).
+  final String? serialNumber;
+
   /// serviceType URN -> service info.
   final Map<String, UpnpServiceInfo> services;
 
   bool get isNasne => modelName == 'nasne';
+
+  /// A PIXELA tuner is identified by the X_AirTunerControl
+  /// service, not by a modelName list (design section 2.1).
+  bool get isPixela => services.containsKey(pixelaAirTunerControlServiceType);
+
+  /// A generic DTCP-IP device: a media server that is neither a
+  /// nasne nor a PIXELA tuner but does expose a ContentDirectory
+  /// (docs/generic-dtcp-live-design.md section 2). This is only
+  /// the discovery filter; registration additionally proves a
+  /// live band exists, so an unrelated media server (a PC share
+  /// and the like) never becomes a registration.
+  bool get isGenericDtcp =>
+      !isNasne &&
+      !isPixela &&
+      services.containsKey(contentDirectoryServiceType);
 
   Uri? controlUrl(String serviceType) => services[serviceType]?.controlUrl;
 

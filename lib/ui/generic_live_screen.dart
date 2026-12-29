@@ -208,7 +208,13 @@ class _GenericLiveChannelDetailViewState
   /// the choice on this visit.
   bool? _useMobileChoice;
 
-  bool get _useMobile => _useMobileChoice ?? ref.read(playbackQualityProvider);
+  /// The shared quality choice is explicit (DR / 3倍 /
+  /// モバイル) since the upstream import; this screen offers
+  /// only the original and the mobile stream, so anything
+  /// other than モバイル counts as the original here.
+  bool get _useMobile =>
+      _useMobileChoice ??
+      (ref.read(playbackQualityProvider) == PlaybackQuality.mobile);
 
   /// A viewing start is in flight: while set, the button is
   /// disabled and _watch is re-entrancy-guarded.
@@ -220,7 +226,8 @@ class _GenericLiveChannelDetailViewState
   Widget build(BuildContext context) {
     final ch = channel;
     final bool useMobile =
-        _useMobileChoice ?? ref.watch(playbackQualityProvider);
+        _useMobileChoice ??
+        (ref.watch(playbackQualityProvider) == PlaybackQuality.mobile);
     final originalRes = ch.originalRes;
     final mobileRes = ch.mobileRes;
     final originalLabel = originalRes?.quality == null
@@ -272,7 +279,13 @@ class _GenericLiveChannelDetailViewState
             selected: {useMobile},
             onSelectionChanged: (selection) {
               setState(() => _useMobileChoice = selection.first);
-              ref.read(playbackQualityProvider.notifier).set(selection.first);
+              ref
+                  .read(playbackQualityProvider.notifier)
+                  .set(
+                    selection.first
+                        ? PlaybackQuality.mobile
+                        : PlaybackQuality.dr,
+                  );
             },
           ),
           const SizedBox(height: 16),
