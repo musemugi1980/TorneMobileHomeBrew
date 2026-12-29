@@ -946,9 +946,11 @@ final regzaChannelsProvider = FutureProvider.autoDispose
 /// One window of a REGZA device's programme guide (docs/
 /// regza-reservation-design.md, EPG phase). The key's second
 /// element is the requested window start; null is the unit's
-/// current window.
-final regzaEpgGuideProvider = FutureProvider.autoDispose
-    .family<RegzaEpgGuide, (RegisteredGenericDtcp, DateTime?)>(
+/// current window. Not autoDispose, like the nasne guide
+/// provider: a window fetch takes seconds on the unit, and a
+/// listener gap (tab rebuild) must not restart it from zero.
+final regzaEpgGuideProvider =
+    FutureProvider.family<RegzaEpgGuide, (RegisteredGenericDtcp, DateTime?)>(
   (ref, key) => ref
       .watch(regzaNaviEpgServiceProvider(key.$1))
       .fetchGuide(windowStart: key.$2),
@@ -956,7 +958,7 @@ final regzaEpgGuideProvider = FutureProvider.autoDispose
 
 /// One REGZA programme's detail (the long description). The
 /// key is (registration, programId, areaCode, channelCode).
-final regzaEpgDetailProvider = FutureProvider.autoDispose
+final regzaEpgDetailProvider = FutureProvider
     .family<RegzaEpgDetail, (RegisteredGenericDtcp, String, String, String)>(
   (ref, key) => ref.watch(regzaNaviEpgServiceProvider(key.$1)).fetchDetail(
         programId: key.$2,
