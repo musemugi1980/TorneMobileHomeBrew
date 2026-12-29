@@ -37,7 +37,7 @@ const _outputJson = '''
 {"NETdeNAVI":{"result":true,"top_network":"地上",
  "top_area_code":"Y100000018","top_area_receive":"18",
  "top_channel_num":2,"top_current_time":"2026-12-29T12:17:59Z",
- "top_duration":240,"top_start_time":"2026-12-29T12:00:00Z",
+ "top_duration":"240","top_start_time":"2026-12-29T12:00:00Z",
  "epg":[
    {"sourceId":1001,"channelCode":"G00000002","channel_origin":null,
     "letter":"テストＥテレ１","start_time":"2026-12-29T12:00:00Z",
@@ -155,6 +155,8 @@ void main() {
       final b = guide.channels[1].programs.single;
       expect(b.isReserved, isTrue);
       expect(b.rsvId, '777');
+      expect(b.genreLevel1, 3);
+      expect(a.genreLevel1, 0);
     });
 
     test('passes the requested window start as i_date', () async {
