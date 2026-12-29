@@ -82,6 +82,12 @@ abstract interface class GenericDtcpDiscoveryService {
   /// (an SSDP LOCATION URL, or the URL a manual registration
   /// entered — a generic stack has no fixed description path).
   Future<NasneDevice> describe(Uri location);
+
+  /// Fetches a device description for a bare [host] (an IP
+  /// address or host name with no path), trying the measured
+  /// description locations of the known generic stacks in
+  /// order. Throws a NasneError when none answers.
+  Future<NasneDevice> describeHost(String host);
 }
 
 /// Generic DTCP-IP registration flow
