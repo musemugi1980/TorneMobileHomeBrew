@@ -84,6 +84,15 @@ stream 実測による。
   パスが無いため、IP だけでは辿れない (PIXELA の
   `:49152/description.xml` のような実測済みパスが無い)。
   スキームが省略された場合は http:// を補う。
+- 2026-12-29 追記: IP アドレスだけの入力でも登録できる
+  ようにした (オーナー要望)。パスを持たない入力は
+  ホストとして扱い、実測済みの description 候補を順に
+  試す (`describeHost` / `genericDescriptionCandidates`):
+  DiXiM DMS の `:55247/dms/` (REGZA DBR-T1007 の SSDP
+  LOCATION、2026-12-23 実測) と、フォームの例示として
+  従来から使っていた `:55200/description.xml`。パスを
+  含む入力は従来どおり description URL としてそのまま
+  取得する。候補は実測済みの形だけに限る。
 
 ## 3. 登録モデル
 

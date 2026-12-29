@@ -726,8 +726,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 AppTextField(
                   controller: _manualGenericUrl,
                   decoration: const InputDecoration(
-                    labelText: '手動登録 (機器の説明 URL)',
-                    hintText: 'http://192.168.11.20:55200/description.xml',
+                    labelText: '手動登録 (IP アドレスまたは機器の説明 URL)',
+                    hintText: '192.168.11.20',
                   ),
                   keyboardType: TextInputType.url,
                   textInputAction: TextInputAction.done,
@@ -1307,23 +1307,27 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     FocusScope.of(context).unfocus();
     final input = _manualGenericUrl.text.trim();
     if (input.isEmpty) {
-      showSnack(context, '機器の説明 URL を入力してください');
+      showSnack(context, 'IP アドレスまたは機器の説明 URL を入力してください');
       return;
     }
-    // A generic stack has no fixed description path, so the
-    // manual form takes the description URL itself; a bare
-    // scheme is the only part filled in when omitted.
+    // A bare host (an IP address, with or without a scheme or
+    // a port) carries no description path: the discovery
+    // service probes the measured candidate locations for it.
+    // Anything with a path is a description URL and is fetched
+    // exactly as entered.
     final url = input.contains('://') ? input : 'http://$input';
     final location = Uri.tryParse(url);
     if (location == null || location.host.isEmpty) {
-      showSnack(context, 'URL の形式が正しくありません');
+      showSnack(context, '入力の形式が正しくありません');
       return;
     }
+    final isBareHost = location.path.isEmpty || location.path == '/';
     setState(() => _registeringGeneric = true);
     try {
-      final device = await ref
-          .read(genericDtcpDiscoveryServiceProvider)
-          .describe(location);
+      final discovery = ref.read(genericDtcpDiscoveryServiceProvider);
+      final device = await (isBareHost
+          ? discovery.describeHost(location.host)
+          : discovery.describe(location));
       if (!mounted) return;
       setState(() => _registeringGeneric = false);
       await _registerGenericDevice(device);

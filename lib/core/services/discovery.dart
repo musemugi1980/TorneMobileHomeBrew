@@ -93,6 +93,23 @@ class SsdpDiscoveryService
           timeout: timeout);
 
   @override
+  Future<NasneDevice> describeHost(String host) async {
+    NasneError? lastError;
+    for (final location in genericDescriptionCandidates(host)) {
+      try {
+        return await describe(location);
+      } on NasneError catch (e) {
+        lastError = e;
+      }
+    }
+    throw lastError ??
+        NasneError.unreachable(
+          'ssdp:describeHost',
+          cause: 'no description candidates',
+        );
+  }
+
+  @override
   Future<NasneDevice> describe(Uri location) async {
     final http.Response resp;
     try {
@@ -107,6 +124,16 @@ class SsdpDiscoveryService
         utf8.decode(resp.bodyBytes, allowMalformed: true), location);
   }
 }
+
+/// Description locations tried for a bare-host manual
+/// registration, in order. Both are measured forms: the DiXiM
+/// DMS location the REGZA DBR-T1007 answers SSDP with
+/// (measured 2026-12-23), and the /description.xml form on
+/// port 55200 the manual form has always shown as its example.
+List<Uri> genericDescriptionCandidates(String host) => [
+      Uri.parse('http://$host:55247/dms/'),
+      Uri.parse('http://$host:55200/description.xml'),
+    ];
 
 /// Parses a UPnP device description document into a [NasneDevice].
 /// Exposed for fixture tests; [location] is the URL the document was
