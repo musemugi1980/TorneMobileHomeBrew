@@ -214,6 +214,18 @@ reason 文字列が付く。
 
 取得手順 (公式ページの初回表示と同一):
 
+0. **PHP セッションが前提** (2026-12-29 実測で確定)。
+   GetDeviceSettingInfo.php の応答に
+   `Set-Cookie: PHPSESSID=...; path=/` があり、その
+   Cookie を返さない GetEpgSetting は
+   {"result":false,"reason":"error-localparam"} を返す。
+   CookieJar 無しのクライアントで再現し、Cookie を
+   保持すれば通ることを確認した。アプリ側は DigestHttp
+   がインスタンス単位で Cookie を保持・再送する
+   (1 インスタンス = 1 セッションとして多段呼び出しで
+   共有する)。/torunavi/ 側は Cookie 無しでも動くことが
+   2026-12-23 に確認できているが、同じ仕組みで損は
+   しない。
 1. `POST /epg/GetDeviceSettingInfo.php` (パラメータ無し)
    → {"result":true}。これを踏まないと次の
    GetEpgSetting が channel を含まない応答を返す

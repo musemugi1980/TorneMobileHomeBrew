@@ -5,6 +5,8 @@
 library;
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:tmhb/core/core.dart';
 
 void main() {
@@ -104,6 +106,30 @@ void main() {
       expect(first, contains('response="6629fae49393a05397450978507c4ef1"'));
       final second = auth.authorization('GET', uri, challenge);
       expect(second, contains('nc=00000002'));
+    });
+  });
+
+  group('DigestHttp cookies', () {
+    test('replays a Set-Cookie on the next request (PHP session)',
+        () async {
+      final seenCookies = <String?>[];
+      final client = MockClient((request) async {
+        seenCookies.add(request.headers['Cookie']);
+        if (request.url.path.endsWith('GetDeviceSettingInfo.php')) {
+          return http.Response('{"NETdeNAVI":{"result":true}}', 200,
+              headers: {'set-cookie': 'PHPSESSID=abc123; path=/'});
+        }
+        return http.Response('{"NETdeNAVI":{"result":true}}', 200);
+      });
+      final digest = DigestHttp(
+        client: client,
+        auth: DigestAuth(username: 'u', password: 'p'),
+      );
+      await digest.send(
+          'POST', Uri.parse('http://device/epg/GetDeviceSettingInfo.php'));
+      await digest.send(
+          'POST', Uri.parse('http://device/epg/GetEpgSetting.php'));
+      expect(seenCookies, [null, 'PHPSESSID=abc123']);
     });
   });
 }
