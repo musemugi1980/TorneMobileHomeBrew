@@ -163,6 +163,16 @@ class DigestAuth {
 /// calls are made through here (the navi API's GETs and its
 /// form POSTs, whose bodies are plain strings and can be
 /// replayed verbatim).
+///
+/// Cookies are kept per instance and replayed the same way
+/// (measured 2026-12-29: the /epg/ endpoints run on a PHP
+/// session — GetDeviceSettingInfo.php answers with a
+/// PHPSESSID Set-Cookie, and GetEpgSetting.php refuses with
+/// reason "error-localparam" when the cookie does not come
+/// back). One instance therefore models one navi session;
+/// callers that run a multi-call sequence share one instance
+/// across it. Cookie values are session tokens: they are
+/// never logged.
 class DigestHttp {
   DigestHttp({required http.Client client, required this.auth})
       : _client = client;
@@ -170,6 +180,29 @@ class DigestHttp {
   final http.Client _client;
   final DigestAuth auth;
   DigestChallenge? _challenge;
+
+  /// Session cookies by name (single navi host per instance).
+  final Map<String, String> _cookies = {};
+
+  void _storeCookies(http.Response response) {
+    final header = response.headers['set-cookie'];
+    if (header == null || header.isEmpty) return;
+    // A combined Set-Cookie header joins cookies with ", ";
+    // split only where a fresh `name=` pair begins (an expires
+    // date's comma is not followed by one before its ';').
+    for (final part in header.split(RegExp(r',\s*(?=[^;,=]+?=)'))) {
+      final first = part.split(';').first.trim();
+      final eq = first.indexOf('=');
+      if (eq <= 0) continue;
+      final name = first.substring(0, eq).trim();
+      final value = first.substring(eq + 1).trim();
+      if (value.isEmpty) {
+        _cookies.remove(name);
+      } else {
+        _cookies[name] = value;
+      }
+    }
+  }
 
   Future<http.Response> send(
     String method,
@@ -183,6 +216,10 @@ class DigestHttp {
       if (withAuth && challenge != null) {
         merged['Authorization'] = auth.authorization(method, url, challenge);
       }
+      if (_cookies.isNotEmpty && !merged.containsKey('Cookie')) {
+        merged['Cookie'] =
+            _cookies.entries.map((e) => '${e.key}=${e.value}').join('; ');
+      }
       return switch (method) {
         'POST' => _client.post(url, headers: merged, body: body),
         _ => _client.get(url, headers: merged),
@@ -190,11 +227,13 @@ class DigestHttp {
     }
 
     var response = await attempt(withAuth: _challenge != null);
+    _storeCookies(response);
     if (response.statusCode == 401) {
       final authenticate = response.headers['www-authenticate'];
       if (authenticate != null) {
         _challenge = DigestChallenge.parse(authenticate);
         response = await attempt(withAuth: true);
+        _storeCookies(response);
       }
     }
     return response;
