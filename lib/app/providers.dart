@@ -188,6 +188,18 @@ final genericLiveCatalogProvider =
   ),
 );
 
+/// The generic DTCP-IP recordings catalog for one registered
+/// device (docs/generic-dtcp-live-design.md section 0,
+/// amended 2026-12-29).
+final genericRecordingsCatalogProvider = Provider.family<
+    GenericRecordingsCatalogService, RegisteredGenericDtcp>(
+  (ref, registration) => BrowseGenericRecordingsCatalogService(
+    registration: registration,
+    discovery: ref.watch(genericDtcpDiscoveryServiceProvider),
+    soap: SoapTransport(client: ref.watch(httpClientProvider)),
+  ),
+);
+
 /// Pairing sessions live in secure storage (design section 3.2);
 /// there is no file-backed variant to override.
 final pairingSessionStoreProvider = Provider<PairingSessionStore>(
