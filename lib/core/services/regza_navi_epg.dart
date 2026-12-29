@@ -177,13 +177,26 @@ class RegzaNaviEpgService {
   /// unit resolves to its default (terrestrial on the measured
   /// unit).
   Future<RegzaEpgGuide> fetchGuide({DateTime? windowStart}) async {
+    try {
+      return await _fetchGuide(windowStart);
+    } on NasneError catch (e) {
+      _diag(DiagCategory.regzaEpg,
+          'fetchGuide failed category=${e.category.name} source=${e.source} code=${e.code} detail=${e.detail}');
+      rethrow;
+    } catch (e) {
+      _diag(DiagCategory.regzaEpg, 'fetchGuide failed error=$e');
+      rethrow;
+    }
+  }
+
+  Future<RegzaEpgGuide> _fetchGuide(DateTime? windowStart) async {
     final creds = await _requireCredentials();
     final digest = DigestHttp(
       client: _client,
       auth: DigestAuth(username: creds.username, password: creds.password),
     );
     _diag(DiagCategory.regzaEpg,
-        'fetchGuide start window=${windowStart?.toUtc().toIso8601String() ?? 'now'}');
+        'fetchGuide start host=${registration.host} window=${windowStart?.toUtc().toIso8601String() ?? 'now'}');
 
     final infoResponse = await _call(
       'POST',
@@ -191,6 +204,8 @@ class RegzaNaviEpgService {
       credentials: creds,
       digest: digest,
     );
+    _diag(DiagCategory.regzaEpg,
+        'GetDeviceSettingInfo status=${infoResponse.statusCode}');
     _decode(infoResponse, 'regza-epg:GetDeviceSettingInfo');
 
     final settingResponse = await _call(
@@ -207,6 +222,8 @@ class RegzaNaviEpgService {
       credentials: creds,
       digest: digest,
     );
+    _diag(DiagCategory.regzaEpg,
+        'GetEpgSetting status=${settingResponse.statusCode}');
     final setting = _decode(settingResponse, 'regza-epg:GetEpgSetting');
     final channels = parseRegzaEpgChannels(setting);
     _diag(DiagCategory.regzaEpg,
@@ -224,6 +241,8 @@ class RegzaNaviEpgService {
       credentials: creds,
       digest: digest,
     );
+    _diag(DiagCategory.regzaEpg,
+        'GetEpgOutput status=${outputResponse.statusCode}');
     final output = _decode(outputResponse, 'regza-epg:GetEpgOutput');
     final guide = parseRegzaEpgGuide(output, setting);
     _diag(DiagCategory.regzaEpg,
