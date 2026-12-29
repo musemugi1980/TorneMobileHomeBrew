@@ -42,6 +42,7 @@ class RegzaEpgProgram {
     required this.start,
     required this.durationMinutes,
     this.genre,
+    this.genreId = 0,
     this.rsvFlag = 0,
     this.rsvId,
   });
@@ -57,6 +58,15 @@ class RegzaEpgProgram {
 
   /// The device's genre label ("国内ロック・ポップス"), when sent.
   final String? genre;
+
+  /// The device's genre id (8020000 and the like). Its leading
+  /// digit matches the ARIB genre level-1 in every measured
+  /// pair (8020000 = 自然・動物・環境 → 8, 4000000 =
+  /// 国内ロック・ポップス → 4), so [genreLevel1] reads it
+  /// that way for the guide tile colour; the packing beyond
+  /// the leading digit is not confirmed.
+  final int genreId;
+  int get genreLevel1 => genreId ~/ 1000000;
 
   /// Reservation marker from the unit: 0 = none. [rsvId] is the
   /// reservation's id when the programme is reserved.
@@ -130,7 +140,13 @@ class RegzaEpgDetail {
 String? _stringOrNull(Object? v) =>
     v is String && v.isNotEmpty ? v : null;
 
-int _intOrZero(Object? v) => v is num ? v.toInt() : 0;
+/// The unit sends some numbers as JSON strings (`top_duration`
+/// is "240", measured) and others as JSON numbers; accept both.
+int _intOrZero(Object? v) {
+  if (v is num) return v.toInt();
+  if (v is String) return int.tryParse(v) ?? 0;
+  return 0;
+}
 
 String _stringOrEmpty(Object? v) => v is String ? v : '';
 
@@ -185,6 +201,7 @@ RegzaEpgGuide parseRegzaEpgGuide(
             start: from,
             durationMinutes: _intOrZero(p['duration']),
             genre: _stringOrNull(p['genre']),
+            genreId: _intOrZero(p['genreId']),
             rsvFlag: _intOrZero(p['rsv_flag']),
             rsvId: rsvId == null ? null : '$rsvId',
           ));
