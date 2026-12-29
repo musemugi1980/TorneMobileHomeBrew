@@ -863,6 +863,15 @@ final pixelaLiveChannelsProvider =
           ref.watch(pixelaLiveCatalogProvider(reg)).listLiveChannels(),
     );
 
+/// A generic DTCP-IP device's recordings list
+/// (docs/generic-dtcp-live-design.md section 0, amended
+/// 2026-12-29).
+final genericRecordingsProvider =
+    FutureProvider.family<List<DidlItem>, RegisteredGenericDtcp>(
+      (ref, reg) =>
+          ref.watch(genericRecordingsCatalogProvider(reg)).listRecordings(),
+    );
+
 /// A generic DTCP-IP device's live bands and channels
 /// (docs/generic-dtcp-live-design.md section 4). When the
 /// catalog had to walk for them, the found band locations

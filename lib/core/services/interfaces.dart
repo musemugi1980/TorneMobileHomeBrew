@@ -259,6 +259,16 @@ abstract interface class LiveCatalogService {
   Future<List<LiveBand>> listLiveChannels();
 }
 
+/// The recordings list of a generic DTCP-IP device
+/// (docs/generic-dtcp-live-design.md section 0, amended
+/// 2026-12-29). Listing only: playing a recording back is
+/// not part of this boundary.
+abstract interface class GenericRecordingsCatalogService {
+  /// All recordings in the device's all-recordings
+  /// container, in the device's order.
+  Future<List<DidlItem>> listRecordings();
+}
+
 /// DLNA ContentDirectory Browse (plan 12.1) and the programme
 /// guide behind the same boundary (plan 12.8 / 21).
 abstract interface class MetadataService {
