@@ -38,6 +38,8 @@ String userMessageForError(Object error) {
       'error.invalidIdFormat' => 'ID の形式が正しくありませんでした。',
       'error.soapFault' => '操作に失敗しました。',
       'error.titleProtected' => 'このタイトルは保護されているため削除できません。',
+      'error.regzaExclusive' => '他の機器で予約を編集中です。',
+      'error.regzaAuth' => 'ネットdeナビの認証に失敗しました。資格情報を確認してください。',
       'error.parse' => 'nasne の応答を読み取れませんでした。',
       'error.validation' => error.detail ?? '入力内容を確認してください。',
       'error.unsupported' => 'この機能は未実装です。',
@@ -66,6 +68,8 @@ String? errorNextStepForError(Object error) {
         'しばらく待ってからもう一度お試しください。'
             '繰り返し失敗する場合は、nasne を再起動すると直ることがあります。',
       'error.parse' => 'もう一度お試しください。直らない場合は、アプリを再起動してください。',
+      'error.regzaExclusive' => '本体や他の機器で予約の編集が終わってから、もう一度お試しください。',
+      'error.regzaAuth' => '機器の設定で、ネットdeナビのユーザー名とパスワードを確認してください。',
       'error.notImplemented' => 'この nasne では使えない機能です。アプリ側でできる対応はありません。',
       'error.invalidArgs' || 'error.invalidIdFormat' => 'アプリを再起動してもう一度お試しください。',
       _ => null,

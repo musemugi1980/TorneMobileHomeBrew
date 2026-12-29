@@ -16,6 +16,7 @@ import 'error_messages.dart';
 import 'format.dart';
 import 'generic_dtcp_device_screen.dart';
 import 'pixela_schedules_screen.dart';
+import 'regza_schedules_screen.dart';
 import 'schedule_form.dart';
 import 'tv_focus.dart';
 import 'widgets.dart';
@@ -41,9 +42,14 @@ class _SchedulesScreenState extends ConsumerState<SchedulesScreen> {
     if (device is SelectedPixelaDevice) {
       return PixelaSchedulesScreen(registration: device.registration);
     }
-    // Generic DTCP-IP devices are live-only: no reservations
-    // (docs/generic-dtcp-live-design.md section 0).
+    // Generic DTCP-IP devices are live-only, except REGZA
+    // (TOSHIBA) units, whose reservations come from the
+    // ネットdeナビ API (docs/regza-reservation-design.md).
     if (device is SelectedGenericDtcpDevice) {
+      final registration = device.registration;
+      if (registration.isRegza) {
+        return RegzaSchedulesScreen(registration: registration);
+      }
       return Scaffold(
         appBar: AppBar(title: const Text('予約')),
         body: const GenericDtcpUnsupportedView(feature: '予約'),

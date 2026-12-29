@@ -872,6 +872,29 @@ final pixelaSchedulesProvider = FutureProvider.autoDispose
   (ref, reg) => ref.watch(pixelaScheduleServiceProvider(reg)).listSchedules(),
 );
 
+/// A REGZA device's reservations (docs/regza-reservation-
+/// design.md), in start order.
+final regzaSchedulesProvider = FutureProvider.autoDispose
+    .family<List<RegzaSchedule>, RegisteredGenericDtcp>(
+  (ref, reg) => ref.watch(regzaNaviScheduleServiceProvider(reg)).listSchedules(),
+);
+
+/// A REGZA device's channel list, for resolving reservation
+/// channel names and for the create form's choices.
+final regzaChannelsProvider = FutureProvider.autoDispose
+    .family<List<RegzaChannel>, RegisteredGenericDtcp>(
+  (ref, reg) => ref.watch(regzaNaviScheduleServiceProvider(reg)).listChannels(),
+);
+
+/// Whether ネットdeナビ credentials are stored for a REGZA
+/// device. The reservation screen shows its setup guidance
+/// instead of the list while this is false.
+final regzaNaviHasCredentialsProvider =
+    FutureProvider.autoDispose.family<bool, RegisteredGenericDtcp>(
+  (ref, reg) =>
+      ref.watch(regzaNaviCredentialStoreProvider).hasCredentials(reg.udn),
+);
+
 /// The selected PIXELA tuner's recorded titles (design
 /// section 11).
 final pixelaRecordingsProvider = FutureProvider.autoDispose

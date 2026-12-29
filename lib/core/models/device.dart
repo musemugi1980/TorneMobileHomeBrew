@@ -292,6 +292,13 @@ class RegisteredGenericDtcp {
   /// fills it in.
   final List<GenericLiveBandRef> liveBands;
 
+  /// Whether this device is a REGZA (Toshiba) unit, the gate
+  /// for the ネットdeナビ reservation feature
+  /// (docs/regza-reservation-design.md section 3-4). The
+  /// comparison is on the description's manufacturer string,
+  /// case-insensitively; the measured unit reports "TOSHIBA".
+  bool get isRegza => manufacturer.trim().toUpperCase() == 'TOSHIBA';
+
   /// A copy of this record with the remembered band
   /// locations replaced.
   RegisteredGenericDtcp withLiveBands(List<GenericLiveBandRef> bands) {
