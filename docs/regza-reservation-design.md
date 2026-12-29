@@ -169,6 +169,8 @@ torunavi.js のコメントから)。
 - Phase 3 (後段): 番組表。/epg/ の API を実測してから
   設計を足す。番組からの予約 (torunavi.js に id="EPG" の
   分岐あり) と BS/CS の局名解決はここで扱う。
+  → 2026-12-29 実測・v1 実装済み (§7)。v1 は閲覧のみ
+  (一覧 + 番組詳細)、地上のみ、番組からの予約は含まない。
 - v2 候補: 予約の編集と exec 切替
   (LoadReserveDetailData.php の形式を実測してから)。
 
@@ -180,7 +182,8 @@ torunavi.js のコメントから)。
   他のクライアントがどれだけ締め出されるか未測定。
 - LoadReserveDetailData.php のリクエスト/応答形式
   (編集・exec 切替に必要)。
-- /epg/ 側のエンドポイントと番組データ形式 (未 capture)。
+- /epg/ 側のエンドポイントと番組データ形式
+  (2026-12-29 capture 済み、§7)。
 - BS/CS の局名の出所 (番組表側にある見込み)。
 - DBR-T1007 以外の TOSHIBA 機 (TV の REGZA 等) が同じ
   ネットdeナビ API を持つか。判定は manufacturer のみで
@@ -199,3 +202,81 @@ torunavi.js のコメントから)。
   アプリから作成し、締め出し表示になること。
 - バージョンは実機で成立確認できるまで上げない
   (AGENTS.md §3)。
+
+## 7. 番組表 (/epg/) の実測と v1 実装 (2026-12-29)
+
+DBR-T1007 実機で公式 UI の /epg/ を capture して実測した
+(参照スクリプト regza_epg_probe.py / regza_epg_fetch*.py、
+ローカル保管)。いずれも Digest 認証つき POST、応答は
+/torunavi/ と同じ {"NETdeNAVI": ...} ラッパ。result は
+/torunavi/ の数値コードと違い真偽値で、false のとき
+reason 文字列が付く。
+
+取得手順 (公式ページの初回表示と同一):
+
+1. `POST /epg/GetDeviceSettingInfo.php` (パラメータ無し)
+   → {"result":true}。これを踏まないと次の
+   GetEpgSetting が channel を含まない応答を返す
+   (実測で確認した前提条件)。
+2. `POST /epg/GetEpgSetting.php` — form は
+   i_network / i_area_code / i_ch_select / i_date。
+   初回は全部空で、機器の既定に解決される。応答
+   (param_in) は network ("地上")、area_code
+   ("Y100000018" 形式)、area_receive、start_time、
+   duration (分、実測 240)、date_num、channel_num、
+   channel[] (channel_id "G7FE00400" 形式 / channel_no
+   "011" / channel_name 全角表記)、reserve[] (窓内の
+   予約番組: id / channel_no / title / start_time
+   (Unix 秒) / duration (秒) / rsv_flag)。
+3. `POST /epg/GetEpgOutput.php` — form は i_param に
+   param_in 全体を角括弧形式 (jQuery.param 形式) で
+   入れる。公式 JS の RunEpg は channel_origin (元の
+   channel_id 配列) を追加してから送る。応答は
+   top_network / top_start_time (UTC ISO) / top_duration /
+   top_channel_num / epg[]。epg[] の要素は channelCode /
+   sourceId / letter (局名) / programs[]。番組は
+   title / sTitle / eTitle / genre (文字列) / genreId /
+   from・to (UTC ISO) / duration (分) / programId /
+   rsv_flag / rsv_id。
+4. 番組詳細は `POST /epg/GetEpgDetail.php` — i_param に
+   {program_id, area_code, channel_code}。応答に
+   description (説明文全文)、category、genre、
+   channelName、displayNumber 等。呼び出しの前にも
+   GetDeviceSettingInfo を踏む (公式 UI の手順どおり)。
+
+窓と日付:
+
+- 窓は duration 分 (実測 240 分 = 4 時間)。
+  i_date に ISO (UTC) を渡すと、その時刻を開始とする
+  窓に移る (実測: 翌日 00:00 JST 相当を渡して
+  start_time が一致)。
+- チャンネルは setting 側に全 12 局あるが、output が
+  返すのは先頭 8 局のみ (実測)。i_ch_select の指定、
+  i_network の明示、param_in の channel 配列の絞り込み
+  (→ 空応答)、並べ替え、channel_origin の有無、の
+  いずれでも残り 4 局 (TOKYO MX / J:COM 2局 / 放送大学)
+  は返らなかった。公式 UI もチャンネル指定は
+  「全表示固定 (未サポート)」と JS に明記されており、
+  同じ 8 局しか表示しない。機器側の固定動作として
+  受け入れ、v1 は返ってきた局だけを表示する。
+
+v1 実装:
+
+- `lib/core/models/regza_epg.dart`: RegzaEpgChannel /
+  RegzaEpgProgram / RegzaEpgChannelGuide / RegzaEpgGuide /
+  RegzaEpgDetail とパーサ。
+- `lib/core/services/regza_navi_epg.dart`:
+  RegzaNaviEpgService (fetchGuide / fetchDetail)。
+  診断ログは DiagCategory.regzaEpg (設定で個別
+  オン・オフ可、デフォルトオン)。
+- `lib/ui/regza_epg_screen.dart`: 番組表タブの REGZA
+  分岐。4 時間窓の前後移動と「現在」ボタン、局ごとの
+  番組リスト、番組タップで詳細ダイアログ (説明文)。
+  予約済み番組には印を出す (rsv_flag)。
+- 対象は地上のみ (i_network は空 = 機器既定)。
+  BS/CS は setting の i_network に "BS"/"CS" を渡す形が
+  JS から読めるが未実測なので含まない。番組からの
+  予約作成も v1 に含まない (詳細ダイアログは閲覧のみ)。
+- 実機検証は未実施 (Windows ビルドで確認する)。
+  確認項目: 資格情報ありで番組表が公式 UI と同じ
+  8 局・同じ番組で出ること、窓移動、詳細の説明文。

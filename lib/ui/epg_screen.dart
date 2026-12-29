@@ -38,6 +38,7 @@ import 'epg_title_badges.dart';
 import 'epg_search_screen.dart';
 import 'generic_dtcp_device_screen.dart';
 import 'pixela_epg_screen.dart';
+import 'regza_epg_screen.dart';
 import 'error_messages.dart';
 import 'format.dart';
 import 'live_screen.dart';
@@ -551,9 +552,15 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
     if (device is SelectedPixelaDevice) {
       return PixelaEpgScreen(registration: device.registration);
     }
-    // Generic DTCP-IP devices are live-only: no programme
-    // guide (docs/generic-dtcp-live-design.md section 0).
+    // A REGZA (TOSHIBA) generic device shows its programme
+    // guide through ネットdeナビ (docs/regza-reservation-
+    // design.md, EPG phase). Other generic DTCP-IP devices
+    // are live-only: no programme guide (docs/
+    // generic-dtcp-live-design.md section 0).
     if (device is SelectedGenericDtcpDevice) {
+      if (device.registration.isRegza) {
+        return RegzaEpgScreen(registration: device.registration);
+      }
       return Scaffold(
         appBar: AppBar(title: const Text('番組表')),
         body: const GenericDtcpUnsupportedView(feature: '番組表'),

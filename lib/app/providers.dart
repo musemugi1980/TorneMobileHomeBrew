@@ -263,6 +263,19 @@ final regzaNaviScheduleServiceProvider =
   ),
 );
 
+/// The REGZA programme guide service for one registered
+/// generic DTCP-IP device: the ネットdeナビ /epg/ API
+/// (docs/regza-reservation-design.md, EPG phase).
+final regzaNaviEpgServiceProvider =
+    Provider.family<RegzaNaviEpgService, RegisteredGenericDtcp>(
+  (ref, registration) => RegzaNaviEpgService(
+    registration: registration,
+    credentialStore: ref.watch(regzaNaviCredentialStoreProvider),
+    client: ref.watch(httpClientProvider),
+    diag: ref.watch(diagLogProvider),
+  ),
+);
+
 /// The PIXELA recordings service (design section 11):
 /// ContentDirectory Browse, no pairing.
 final pixelaRecordingServiceProvider =

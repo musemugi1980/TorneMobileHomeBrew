@@ -76,6 +76,12 @@ enum DiagCategory {
   /// duplicate skips, cap stops, failures and rule saves
   /// (plan 192).
   autoRecord,
+
+  /// REGZA programme guide fetches through the ネットdeナビ
+  /// /epg/ API: the setting / output / detail call sequence,
+  /// window parameters and result counts (design: docs/
+  /// regza-reservation-design.md, EPG phase).
+  regzaEpg,
 }
 
 /// A category-filtered diagnostics sink handle.

@@ -41,6 +41,7 @@ class DebugSettings {
       DiagCategory.continuousPlay,
       DiagCategory.reservation,
       DiagCategory.autoRecord,
+      DiagCategory.regzaEpg,
     },
   });
 
@@ -126,6 +127,7 @@ String diagCategoryLabel(DiagCategory category) => switch (category) {
   DiagCategory.continuousPlay => '連続再生 (複数選択)',
   DiagCategory.reservation => '録画予約 (宛先・録画先の記憶)',
   DiagCategory.autoRecord => 'おまかせ録画',
+  DiagCategory.regzaEpg => 'REGZA 番組表',
 };
 
 /// Appends diagnostics lines to timestamped files under
