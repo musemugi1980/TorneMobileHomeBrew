@@ -943,6 +943,28 @@ final regzaChannelsProvider = FutureProvider.autoDispose
   (ref, reg) => ref.watch(regzaNaviScheduleServiceProvider(reg)).listChannels(),
 );
 
+/// One window of a REGZA device's programme guide (docs/
+/// regza-reservation-design.md, EPG phase). The key's second
+/// element is the requested window start; null is the unit's
+/// current window.
+final regzaEpgGuideProvider = FutureProvider.autoDispose
+    .family<RegzaEpgGuide, (RegisteredGenericDtcp, DateTime?)>(
+  (ref, key) => ref
+      .watch(regzaNaviEpgServiceProvider(key.$1))
+      .fetchGuide(windowStart: key.$2),
+);
+
+/// One REGZA programme's detail (the long description). The
+/// key is (registration, programId, areaCode, channelCode).
+final regzaEpgDetailProvider = FutureProvider.autoDispose
+    .family<RegzaEpgDetail, (RegisteredGenericDtcp, String, String, String)>(
+  (ref, key) => ref.watch(regzaNaviEpgServiceProvider(key.$1)).fetchDetail(
+        programId: key.$2,
+        areaCode: key.$3,
+        channelCode: key.$4,
+      ),
+);
+
 /// Whether ネットdeナビ credentials are stored for a REGZA
 /// device. The reservation screen shows its setup guidance
 /// instead of the list while this is false.
