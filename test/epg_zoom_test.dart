@@ -60,6 +60,20 @@ void main() {
       expect((offset + 100) / 4, (200 + 100) / 2);
     });
 
+    test('a moving focal point anchors the original content point', () {
+      expect(
+        computeZoomAnchoredOffset(
+          currentOffset: 100,
+          focalCoord: 80,
+          focalCoordAtStart: 50,
+          oldUnit: 100,
+          newUnit: 200,
+          maxScrollExtent: 1000,
+        ),
+        220,
+      );
+    });
+
     test('zooming out at the origin stays at zero', () {
       final offset = computeZoomAnchoredOffset(
         currentOffset: 0,

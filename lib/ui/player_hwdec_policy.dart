@@ -76,6 +76,28 @@ enum VideoHwdecMode {
 /// hardware-decoded.)
 const String mpeg2SoftwareHwdecCodecs = 'h264,hevc,mpeg4,vp8,vp9,av1';
 
+/// The mode in force when nothing has ever been stored
+/// (plan 193): the TV edition starts from full software
+/// decoding, the standard edition from [VideoHwdecMode.auto].
+///
+/// The split answers two conflicting field results. On the
+/// Fire TV 4K Max (first generation) the MPEG-2-only mode was
+/// enough (plan 139), but on the fork author's Fire OS 7
+/// device the same mode still left H.264 (BS/CS and the
+/// mobile transcode) on a black picture and only the full
+/// software mode produced video at all (the marukomemaster
+/// fork survey, 2026-12-08). TV hardware varies enough that
+/// the mode verified on one set cannot be assumed on
+/// another, and the full software mode is the only one with
+/// no hardware path in it, so a TV set that has never stored
+/// a choice starts there. This is a starting value only: a
+/// stored value — any mode the viewer picked, including auto
+/// — always wins over it, and nothing is ever written back
+/// for a viewer who has not chosen. The standard edition is
+/// untouched: its verified default stays auto.
+VideoHwdecMode defaultVideoHwdecMode({required bool isTv}) =>
+    isTv ? VideoHwdecMode.software : VideoHwdecMode.auto;
+
 /// Parses the stored form of the setting (the mode's name,
 /// as written by the settings notifier). Null, and any name
 /// this build does not know — a newer build's mode, or

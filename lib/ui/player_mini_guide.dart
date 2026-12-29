@@ -76,11 +76,13 @@ List<MiniGuideEntry> buildMiniGuideEntries({
   final entries = <MiniGuideEntry>[];
   for (final guide in guides) {
     for (final service in guide.services) {
-      final events = [...service.events]
-        ..sort((a, b) => a.start.compareTo(b.start));
       EpgEvent? current;
       EpgEvent? next;
-      for (final event in events) {
+      // Guide services carry start-sorted events (the parser and
+      // the accumulation-cache merge both sort), so scan in place
+      // and stop at the next programme instead of copying and
+      // sorting eight days of events on every refresh.
+      for (final event in service.events) {
         if (!event.start.isAfter(now) && event.end.isAfter(now)) {
           current = event;
         } else if (event.start.isAfter(now)) {

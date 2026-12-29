@@ -75,6 +75,7 @@ Future<LiveDiagnosis> diagnoseLiveStartFailure({
   required DeviceInfoService info,
   required LiveChannel channel,
   AntennaMeasurementSession? session,
+  DiagLog diag = const DiagLog.none(),
   void Function(String stage)? onStage,
   int sampleCount = 6,
   Duration sampleSettle = const Duration(milliseconds: 900),
@@ -130,12 +131,13 @@ Future<LiveDiagnosis> diagnoseLiveStartFailure({
     onStage?.call('アンテナの受信レベルを測っています');
     final target = await _findMeasurableChannel(info, channel);
     if (target == null) return _unknownDiagnosis;
-    final samples = await (session ?? AntennaMeasurementSession(info)).measure(
-      target,
-      samples: sampleCount,
-      settle: sampleSettle,
-      interval: sampleInterval,
-    );
+    final samples =
+        await (session ?? AntennaMeasurementSession(info, diag: diag)).measure(
+          target,
+          samples: sampleCount,
+          settle: sampleSettle,
+          interval: sampleInterval,
+        );
     if (samples.isEmpty) return _unknownDiagnosis;
     if (antennaSamplesReadPoor(
       samples,
@@ -233,6 +235,7 @@ Future<void> showLiveStartDiagnosis(
   final diagnosis = await diagnoseLiveStartFailure(
     info: info,
     channel: channel,
+    diag: ref.read(diagLogProvider),
     onStage: (text) => stage.value = text,
   );
   if (context.mounted) Navigator.of(context).pop();

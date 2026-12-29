@@ -62,6 +62,12 @@ void main() {
         soap: SoapTransport(
           client: router({
             'X_CreateRecordSchedule': (200, soapFixture('create_response.xml')),
+            // A manual create reads the list first to assign
+            // its unique event id (plan 197); it is empty here.
+            'X_GetRecordScheduleList': (
+              200,
+              soapFixture('record_schedule_list_empty.xml'),
+            ),
           }, onRequest: (r) => seenBody = r.body),
         ),
         controlUrl: xsrsUrl,

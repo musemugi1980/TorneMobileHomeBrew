@@ -15,15 +15,33 @@
 ///    serviceId, eventId) identifies the event exactly,
 ///    whatever start the device normalised the
 ///    reservation to;
-///  * a manual (time-based) reservation carries event
-///    id 0, so it is matched by (broadcastingType,
-///    serviceId, start instant) instead.
-/// A repeating reservation (created by the official app;
-/// this app cannot create one) appears in the schedule
-/// list only as the concrete instance the device lists
-/// — its next occurrence. The list carries no repeat
-/// rule the app could expand, so only listed instances
-/// are marked (plan 120).
+///  * a manual (time-based) reservation is matched by
+///    (broadcastingType, serviceId, start instant). It
+///    carried event id 0 up to plan 196; since plan 197 it
+///    carries an assigned unique event id instead, so an
+///    event-id match alone no longer proves a reservation
+///    belongs to the event — [EpgReservedIndex.scheduleFor]
+///    additionally requires the reservation's time range
+///    to overlap the event's, which a genuine event
+///    reservation (normalised by the device to the
+///    programme's range) always does, and an assigned id
+///    that merely collides with an unrelated event's id
+///    at another time does not.
+/// A device-native recurring reservation (plan 201; this
+/// app creates them too) appears in the schedule list
+/// only as the concrete instance the device lists — its
+/// next occurrence. The repeat rule in its condition id
+/// is not expanded here, so only the listed instance is
+/// marked; later occurrences carry no mark until the
+/// device rolls the entry forward to them.
+///
+/// When the device cannot find a recurring reservation's
+/// target programme for that week, the listed instance
+/// carries the special event id 65536 instead of a real
+/// one (plan 202.4). That value names no programme, so
+/// such an entry is excluded from both indexes below:
+/// it must not frame the tile that merely shares its
+/// listed start (plan 203).
 library;
 
 import 'package:material_ui/material_ui.dart';
@@ -133,8 +151,14 @@ class EpgReservedIndex {
     for (final s in schedules) {
       final bt = s.channel.broadcastingType;
       final sid = s.channel.serviceId;
-      _byStart.putIfAbsent((bt, sid, s.start.millisecondsSinceEpoch), () => s);
       final eventId = desiredMatchingEventId(s.desiredMatchingId);
+      // 65536 is the device's "target programme not found
+      // this week" marker for a recurring reservation
+      // (plan 202.4 / 203), not a programme identity: it
+      // joins neither index, so the tile that happens to
+      // share the listed start is not framed as reserved.
+      if (eventId == weeklyTargetNotFoundEventId) continue;
+      _byStart.putIfAbsent((bt, sid, s.start.millisecondsSinceEpoch), () => s);
       if (eventId != null && eventId != 0) {
         _byEvent.putIfAbsent((bt, sid, eventId), () => s);
       }
@@ -162,15 +186,29 @@ class EpgReservedIndex {
   /// reservation matches by event id and wins over a
   /// start-time match: the event id is the exact identity,
   /// while a start match could belong to a manual
-  /// reservation that merely begins with the event. The
-  /// returned reservation is the concrete listed instance,
-  /// so deleting it deletes exactly what the guide marked
-  /// (plan 124).
-  RecordSchedule? scheduleFor(Channel channel, EpgEvent event) =>
-      _byEvent[(channel.broadcastingType, channel.serviceId, event.eventId)] ??
-      _byStart[(
-        channel.broadcastingType,
-        channel.serviceId,
-        event.start.millisecondsSinceEpoch,
-      )];
+  /// reservation that merely begins with the event. Since
+  /// plan 197 a manual reservation carries an assigned
+  /// unique event id, so the event match is accepted only
+  /// when the reservation's time range overlaps the
+  /// event's — a genuine event reservation is normalised
+  /// by the device to the programme's range and always
+  /// overlaps it, while an assigned id colliding with an
+  /// unrelated event's id does not claim that event's
+  /// tile. The returned reservation is the concrete listed
+  /// instance, so deleting it deletes exactly what the
+  /// guide marked (plan 124).
+  RecordSchedule? scheduleFor(Channel channel, EpgEvent event) {
+    final byEvent =
+        _byEvent[(channel.broadcastingType, channel.serviceId, event.eventId)];
+    if (byEvent != null &&
+        byEvent.start.isBefore(event.end) &&
+        event.start.isBefore(byEvent.end)) {
+      return byEvent;
+    }
+    return _byStart[(
+      channel.broadcastingType,
+      channel.serviceId,
+      event.start.millisecondsSinceEpoch,
+    )];
+  }
 }

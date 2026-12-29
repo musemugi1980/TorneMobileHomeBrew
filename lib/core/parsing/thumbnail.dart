@@ -41,6 +41,27 @@ const thumbnailWidth = 360;
 const thumbnailHeight = 240;
 const thumbnailPayloadSize = thumbnailWidth * thumbnailHeight * 2;
 
+/// Whether [bytes] is a nasne thumbnail BMP: the
+/// 360x240 pixel grid stores 16:9 widescreen content
+/// squeezed horizontally (anamorphic), so display must
+/// stretch it back to 16:9 rather than crop it to fit
+/// (adopted from nullpon19's fork mod.16). Anything else
+/// (an embedded JPEG/PNG from [extractThumbnailImage])
+/// keeps its own aspect.
+bool isNasneAnamorphicThumbnailBmp(List<int> bytes) {
+  if (bytes.length < 26 || bytes[0] != 0x42 || bytes[1] != 0x4D) {
+    return false;
+  }
+  final head = ByteData.sublistView(
+    bytes is Uint8List ? bytes : Uint8List.fromList(bytes),
+    0,
+    26,
+  );
+  final width = head.getInt32(18, Endian.little);
+  final height = head.getInt32(22, Endian.little).abs();
+  return width == thumbnailWidth && height == thumbnailHeight;
+}
+
 /// The thumbnail cipher key (plan 99): an app-common
 /// constant the official client carries as an initialized
 /// global, used with an all-zero IV. It is not derived from

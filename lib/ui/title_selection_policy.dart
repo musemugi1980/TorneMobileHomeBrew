@@ -35,6 +35,26 @@ String? titleBulkDeleteExclusionReason(RecordedTitle title) {
   return null;
 }
 
+/// Whether [title] may be picked in multi-selection at
+/// all. Selection is shared between the bulk deletion and
+/// continuous playback (plan 190), and the one exclusion
+/// both actions agree on is a title still being recorded:
+/// it is not a finished recording, so it can neither be
+/// deleted in bulk nor queued for back-to-back playback.
+/// Protection is NOT a selection exclusion — it guards
+/// deletion only, so a protected title can be selected and
+/// then takes part in playback, while the deletion flow
+/// keeps excluding it at its own execution (reported as
+/// skipped, never silently dropped).
+bool titleSelectionEligible(RecordedTitle title) => !title.recordingFlag;
+
+/// Why [title] cannot be picked in multi-selection, in
+/// viewer terms, or null when it can.
+String? titleSelectionExclusionReason(RecordedTitle title) {
+  if (title.recordingFlag) return '録画中のタイトルは選択できません';
+  return null;
+}
+
 /// How many titles the bulk-deletion confirmation names
 /// individually before it counts the rest: every target
 /// is named up to this many, so the viewer confirms

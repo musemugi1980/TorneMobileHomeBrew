@@ -30,6 +30,7 @@ import '../errors.dart';
 import '../models/channel.dart';
 import '../models/epg.dart';
 import '../parsing/epg.dart';
+import '../parsing/epg_isolate.dart';
 import '../store/registration_store.dart';
 import '../transport/webapi_transport.dart';
 
@@ -81,9 +82,24 @@ class WebApiEpgService {
     // the satellite one (BS / CS) additionally keeps only services
     // that match a channel of this unit and are not data services.
     final isSatellite = broadcastingType == 3 || broadcastingType == 4;
-    final services = isSatellite
-        ? parseSatelliteEpgVersionServices(versionTable, channels)
-        : parseEpgVersionServices(versionTable);
+    // The version-table walk and the inflate + parse below
+    // are the guide's CPU-bound stages: they run on a worker
+    // isolate so the UI isolate stays responsive (plan
+    // 189.2). The network fetches and the cache stay here.
+    final walkWatch = Stopwatch()..start();
+    final preparation = await prepareEpgRequestInIsolate(
+      versionTable,
+      channels,
+      isSatellite: isSatellite,
+    );
+    final services = preparation.services;
+    _diag(
+      DiagCategory.epgParse,
+      'epg parse isolate: version walk type=$broadcastingType '
+      '${services.length} services, table ${versionTable.length} B, '
+      'offloaded=${preparation.offloaded}, '
+      '${walkWatch.elapsedMilliseconds} ms',
+    );
     if (services.isEmpty) {
       if (isSatellite) {
         return completeSatelliteEpgGuide(
@@ -94,17 +110,27 @@ class WebApiEpgService {
       throw NasneError.parse('webapi:EPGVersionInfoGet',
           cause: 'no service records in version table');
     }
-    final body = buildEpgGetBody(services);
+    final body = preparation.body;
     final raw = await _authed.postBinary(
       WebApiEndpoints.epgGet,
       body: body,
     );
-    final plain = inflateEpgResponse(raw);
-    final parsed = parseEpgGuide(plain, channels,
-        broadcastingType: broadcastingType);
-    final fresh = isSatellite
-        ? completeSatelliteEpgGuide(parsed, channels)
-        : parsed;
+    final parseWatch = Stopwatch()..start();
+    final parsed = await parseEpgResponseInIsolate(
+      raw,
+      channels,
+      broadcastingType: broadcastingType,
+    );
+    final fresh = parsed.guide;
+    _diag(
+      DiagCategory.epgParse,
+      'epg parse isolate: response parse type=$broadcastingType '
+      '${fresh.services.length} services, '
+      '${fresh.services.fold<int>(0, (sum, s) => sum + s.events.length)} '
+      'events, response ${raw.length} B, '
+      'offloaded=${parsed.offloaded}, '
+      '${parseWatch.elapsedMilliseconds} ms',
+    );
     _diag(
       DiagCategory.epg,
       'epg fetch type=$broadcastingType: ${fresh.services.length} '

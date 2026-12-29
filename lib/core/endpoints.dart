@@ -108,10 +108,12 @@ abstract final class WebApiEndpoints {
   );
   static const channelPhysicalInfoGet = WebApiEndpoint(
     '/status/channelPhysicalInfoGet',
+    requiredParams: ['broadcastingType'],
   );
   static const channelPhysicalInfoGetStop = WebApiEndpoint(
     '/status/channelPhysicalInfoGetStop',
     method: 'POST',
+    requiredParams: ['broadcastingType'],
     authRequired: true,
   );
   static const parentalRatingInfoGet = WebApiEndpoint(

@@ -12,8 +12,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tmhb/app/providers.dart';
+import 'package:tmhb/app/variant.dart';
 import 'package:tmhb/core/core.dart';
 import 'package:tmhb/main.dart';
+import 'package:tmhb/ui/schedule_form.dart';
 import 'package:tmhb/ui/titles_screen.dart';
 
 // ---------------------------------------------------------------------------
@@ -27,6 +29,42 @@ const testReg = RegisteredNasne(
   macAddr: '00:11:22:33:44:55',
 );
 
+const testReg2 = RegisteredNasne(
+  host: '192.0.2.11',
+  udn: 'uuid:test2',
+  friendlyName: 'nasne2号機',
+  macAddr: '00:11:22:33:44:66',
+);
+
+/// A device with a registered, mounted external HDD (plan 191
+/// destination-memory tests): the form offers both destinations.
+FakeDeviceInfo externalHddDeviceInfo() => FakeDeviceInfo(
+  hddEntries: const [
+    HddEntry(id: 0, internal: true, mounted: true, registered: true),
+    HddEntry(id: 1, internal: false, mounted: true, registered: true),
+  ],
+  hddInfos: const {
+    0: HddInfo(
+      id: 0,
+      internal: true,
+      format: 'xfs',
+      name: '内蔵HDD',
+      usedBytes: 300000000000,
+      freeBytes: 200000000000,
+      totalBytes: 500000000000,
+    ),
+    1: HddInfo(
+      id: 1,
+      internal: false,
+      format: 'xfs',
+      name: '外付けHDD',
+      usedBytes: 100000000000,
+      freeBytes: 400000000000,
+      totalBytes: 500000000000,
+    ),
+  },
+);
+
 const testChannel = Channel(
   broadcastingType: 2,
   networkId: 30848,
@@ -37,16 +75,29 @@ const testChannel = Channel(
   serviceName: 'テスト放送',
 );
 
+const csTestChannel = Channel(
+  broadcastingType: 4,
+  networkId: 7,
+  transportStreamId: 1,
+  serviceId: 290,
+  serviceType: 1,
+  channelNumber: 290,
+  serviceName: 'CSテスト放送',
+);
+
 RecordSchedule sampleSchedule({
   String id = '101',
   int priorityFlag = 0,
   int durationSeconds = 1800,
+  DateTime? start,
+  String title = '既存の予約番組',
+  String conditionId = '1',
 }) {
   return RecordSchedule(
     id: id,
-    start: DateTime.parse('2026-11-20T04:00:00+09:00'),
+    start: start ?? DateTime.parse('2026-11-20T04:00:00+09:00'),
     durationSeconds: durationSeconds,
-    conditionId: '1',
+    conditionId: conditionId,
     channel: const ScheduleChannel(
       broadcastingType: 2,
       channelType: 2,
@@ -57,7 +108,7 @@ RecordSchedule sampleSchedule({
     reservationCreatorId: '2000',
     priorityFlag: priorityFlag,
     recordDestinationId: 'HDD',
-    title: '既存の予約番組',
+    title: title,
   );
 }
 
@@ -122,9 +173,8 @@ class FakeDeviceInfo implements DeviceInfoService {
       const BcasInfo(cardId: '0000123456789999', status: 'OK');
 
   @override
-  Future<List<Channel>> listChannels(int broadcastingType) async => const [
-    testChannel,
-  ];
+  Future<List<Channel>> listChannels(int broadcastingType) async =>
+      broadcastingType == 4 ? const [csTestChannel] : const [testChannel];
 
   @override
   Future<LiveStatus> getLiveStatus() async =>
@@ -143,11 +193,11 @@ class FakeDeviceInfo implements DeviceInfoService {
   Future<void> startPhysicalInfo(Channel channel) async {}
 
   @override
-  Future<AntennaSignalSample> getPhysicalInfo() async =>
+  Future<AntennaSignalSample> getPhysicalInfo(Channel channel) async =>
       const AntennaSignalSample(antennaLevel: 50);
 
   @override
-  Future<void> stopPhysicalInfo() async {}
+  Future<void> stopPhysicalInfo(Channel channel) async {}
 }
 
 class FakeSchedules implements ScheduleService {
@@ -558,6 +608,8 @@ class Fixture {
     List<RegisteredNasne>? registrations,
     FakeSchedules? schedules,
     FakeDeviceInfo? deviceInfo,
+    this.schedulesByHost,
+    this.deviceInfoByHost,
     this.titles,
     this.playback,
     this.thumbnails,
@@ -581,6 +633,11 @@ class Fixture {
 
   final FakeSchedules schedules;
   final FakeDeviceInfo deviceInfo;
+
+  /// Per-device fakes for multi-device tests (plan 191): a host
+  /// absent from a map falls back to the single-device fakes.
+  final Map<String, FakeSchedules>? schedulesByHost;
+  final Map<String, FakeDeviceInfo>? deviceInfoByHost;
   final InMemoryRegistrationStore store;
 
   /// The app's key-value store, exposed so tests can seed and
@@ -596,11 +653,11 @@ class Fixture {
   final bool titlesProgressive;
   final FakeTitles titlesService;
 
-  Widget app() {
-    final bundle = DeviceServices(
-      deviceInfo: deviceInfo,
+  Widget _scope(Widget child, AppVariant variant) {
+    DeviceServices bundleFor(RegisteredNasne reg) => DeviceServices(
+      deviceInfo: deviceInfoByHost?[reg.host] ?? deviceInfo,
       settings: FakeSettings(),
-      schedules: schedules,
+      schedules: schedulesByHost?[reg.host] ?? schedules,
       titles: titlesService,
       metadata: FakeMetadata(),
       live: FakeLiveCatalog(),
@@ -608,15 +665,25 @@ class Fixture {
     );
     return ProviderScope(
       overrides: [
+        appVariantProvider.overrideWithValue(variant),
         registrationStoreProvider.overrideWithValue(store),
         keyValueStoreProvider.overrideWithValue(keyValues),
-        deviceServicesProvider.overrideWith((ref, reg) => bundle),
+        deviceServicesProvider.overrideWith((ref, reg) => bundleFor(reg)),
         discoveryServiceProvider.overrideWithValue(FakeDiscovery()),
         registrationServiceProvider.overrideWithValue(FakeRegistration()),
       ],
-      child: const TmhbApp(),
+      child: child,
     );
   }
+
+  Widget app({AppVariant variant = AppVariant.standard}) =>
+      _scope(const TmhbApp(), variant);
+
+  /// A bare page under the same overrides, for flows the shell
+  /// navigation does not reach directly in tests (plan 194:
+  /// the programme-guide reservation form).
+  Widget formApp(Widget page, {AppVariant variant = AppVariant.standard}) =>
+      _scope(MaterialApp(home: page), variant);
 }
 
 void usePhoneSize(WidgetTester tester) {
@@ -749,6 +816,407 @@ void main() {
     expect(find.byType(ListTile), findsNWidgets(2));
   });
 
+  testWidgets('create form has no target selector with one device', (
+    tester,
+  ) async {
+    usePhoneSize(tester);
+    final fixture = Fixture();
+    await tester.pumpWidget(fixture.app());
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('予約'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('新規予約'));
+    await tester.pumpAndSettle();
+
+    // One registered device: nothing to choose (plan 191).
+    expect(find.text('予約する nasne'), findsNothing);
+  });
+
+  testWidgets('create can target the other registered nasne', (tester) async {
+    usePhoneSize(tester);
+    final firstSchedules = FakeSchedules();
+    final secondSchedules = FakeSchedules();
+    final fixture = Fixture(
+      registrations: const [testReg, testReg2],
+      schedulesByHost: {
+        testReg.host: firstSchedules,
+        testReg2.host: secondSchedules,
+      },
+    );
+    await tester.pumpWidget(fixture.app());
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('予約'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('新規予約'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('予約する nasne'), findsOneWidget);
+    await tester.tap(
+      find.byKey(const ValueKey('schedule-target-192.0.2.10')),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('nasne2号機').last);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('予約を作成'));
+    await pumpFrames(tester);
+
+    // The reservation landed on the chosen device only, and
+    // its channel/conflict/cap checks ran there (plan 191).
+    expect(secondSchedules.lastCreated, isNotNull);
+    expect(secondSchedules.items, hasLength(2));
+    expect(firstSchedules.lastCreated, isNull);
+    expect(firstSchedules.items, hasLength(1));
+  });
+
+  testWidgets('EPG reservation can target the other registered nasne', (
+    tester,
+  ) async {
+    usePhoneSize(tester);
+    final firstSchedules = FakeSchedules();
+    final secondSchedules = FakeSchedules();
+    final fixture = Fixture(
+      registrations: const [testReg, testReg2],
+      schedulesByHost: {
+        testReg.host: firstSchedules,
+        testReg2.host: secondSchedules,
+      },
+    );
+    final event = EpgEvent(
+      eventId: 0x1234,
+      start: DateTime.parse('2027-01-01T20:00:00+09:00'),
+      duration: const Duration(minutes: 30),
+      title: 'テスト番組',
+    );
+    await tester.pumpWidget(
+      fixture.formApp(
+        ScheduleFormPage.fromEpg(testReg, channel: testChannel, event: event),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // The guide form offers the target selector too (plan 194).
+    expect(find.text('番組を予約'), findsOneWidget);
+    expect(find.text('予約する nasne'), findsOneWidget);
+    await tester.tap(
+      find.byKey(const ValueKey('schedule-target-192.0.2.10')),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('nasne2号機').last);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('予約を作成'));
+    await pumpFrames(tester);
+
+    // The reservation landed on the chosen device only. Both
+    // units carry the same broadcast service in this fixture,
+    // so the prefill's event id carries over (plan 194).
+    expect(secondSchedules.lastCreated, isNotNull);
+    expect(secondSchedules.lastCreated!.eventId, 0x1234);
+    expect(firstSchedules.lastCreated, isNull);
+  });
+
+  testWidgets('remembered destination starts the create form', (
+    tester,
+  ) async {
+    usePhoneSize(tester);
+    final fixture = Fixture(deviceInfo: externalHddDeviceInfo());
+    await fixture.keyValues.write(
+      'record_destinations',
+      '{"udn:uuid:test":"USBHDD"}',
+    );
+    await tester.pumpWidget(fixture.app());
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('予約'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('新規予約'));
+    await tester.pumpAndSettle();
+
+    // The remembered external choice is the starting value
+    // (plan 191), and the create carries it.
+    expect(find.text('外付け'), findsOneWidget);
+    await tester.tap(find.text('予約を作成'));
+    await pumpFrames(tester);
+    expect(fixture.schedules.lastCreated, isNotNull);
+    expect(
+      fixture.schedules.lastCreated!.recordDestinationId,
+      'USBHDD',
+    );
+  });
+
+  testWidgets('changing the destination rewrites the memory', (
+    tester,
+  ) async {
+    usePhoneSize(tester);
+    final fixture = Fixture(deviceInfo: externalHddDeviceInfo());
+    await fixture.keyValues.write(
+      'record_destinations',
+      '{"udn:uuid:test":"USBHDD"}',
+    );
+    await tester.pumpWidget(fixture.app());
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('予約'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('新規予約'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('外付け'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('内蔵').last);
+    await pumpFrames(tester);
+
+    expect(
+      await fixture.keyValues.read('record_destinations'),
+      '{"udn:uuid:test":"HDD"}',
+    );
+  });
+
+  testWidgets('another device destination memory does not apply', (
+    tester,
+  ) async {
+    usePhoneSize(tester);
+    final fixture = Fixture(deviceInfo: externalHddDeviceInfo());
+    await fixture.keyValues.write(
+      'record_destinations',
+      '{"udn:uuid:other":"USBHDD"}',
+    );
+    await tester.pumpWidget(fixture.app());
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('予約'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('新規予約'));
+    await tester.pumpAndSettle();
+
+    // The memory is per device (plan 191): this unit starts
+    // from the internal HDD, as before.
+    expect(find.text('内蔵'), findsOneWidget);
+    expect(find.text('外付け'), findsNothing);
+  });
+
+  testWidgets(
+    'EPG create with a weekly recurrence creates one native recurring '
+    'reservation',
+    (tester) async {
+      usePhoneSize(tester);
+      final fixture = Fixture();
+      // 2027-01-07 is a Thursday, so the weekly value is w4 —
+      // the same value plan 200 read back from the official
+      // app's own Thursday weekly reservation.
+      final event = EpgEvent(
+        eventId: 0x1234,
+        start: DateTime.parse('2027-01-07T20:00:00+09:00'),
+        duration: const Duration(minutes: 30),
+        title: 'テスト番組',
+      );
+      await tester.pumpWidget(
+        fixture.formApp(
+          ScheduleFormPage.fromEpg(testReg, channel: testChannel, event: event),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('繰り返し'), findsOneWidget);
+      await tester.tap(find.text('一回録画'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('毎週').last);
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.text('予約を作成'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('予約を作成'));
+      await pumpFrames(tester);
+
+      // One reservation carrying the rule; the device rolls
+      // it forward, so no series is materialised (plan 201).
+      // The fixture started with one sample reservation.
+      final created = fixture.schedules.lastCreated;
+      expect(created, isNotNull);
+      expect(created!.conditionId, 'w4');
+      expect(created.eventId, 0x1234);
+      expect(fixture.schedules.items, hasLength(2));
+    },
+  );
+
+  testWidgets('manual create form offers no recurrence', (tester) async {
+    usePhoneSize(tester);
+    final fixture = Fixture();
+    await tester.pumpWidget(fixture.app());
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('予約'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('新規予約'));
+    await tester.pumpAndSettle();
+
+    // A recurrence value on a manual (time-based) create is
+    // unmeasured (plan 200.6), so the selector — and the
+    // abolished batch flow's controls — are absent here.
+    expect(find.text('繰り返し'), findsNothing);
+    expect(find.text('毎週予約'), findsNothing);
+  });
+
+  testWidgets('EPG recurrence create works for a CS channel', (
+    tester,
+  ) async {
+    usePhoneSize(tester);
+    final fixture = Fixture();
+    final event = EpgEvent(
+      eventId: 0x2345,
+      start: DateTime.parse('2027-01-07T20:00:00+09:00'),
+      duration: const Duration(minutes: 30),
+      title: 'CSテスト番組',
+    );
+    await tester.pumpWidget(
+      fixture.formApp(
+        ScheduleFormPage.fromEpg(
+          testReg,
+          channel: csTestChannel,
+          event: event,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('一回録画'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('毎日').last);
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.text('予約を作成'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('予約を作成'));
+    await pumpFrames(tester);
+
+    final created = fixture.schedules.lastCreated;
+    expect(created, isNotNull);
+    expect(created!.conditionId, 'd');
+    expect(created.channel.broadcastingType, 4);
+    expect(created.channel.serviceId, 290);
+  });
+
+  testWidgets('weekly reservations are labelled and can be deleted together', (
+    tester,
+  ) async {
+    usePhoneSize(tester);
+    final first = DateTime.parse('2026-12-07T21:00:00+09:00');
+    final fixture = Fixture(
+      schedules: FakeSchedules([
+        sampleSchedule(id: '101', start: first, title: '毎週ドラマ'),
+        sampleSchedule(
+          id: '102',
+          start: first.add(const Duration(days: 7)),
+          title: '毎週ドラマ',
+        ),
+        sampleSchedule(
+          id: '103',
+          start: first.add(const Duration(days: 14)),
+          title: '毎週ドラマ',
+        ),
+      ]),
+    );
+    await tester.pumpWidget(fixture.app());
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('予約'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('毎週 1/3'), findsOneWidget);
+    expect(find.textContaining('毎週 2/3'), findsOneWidget);
+    expect(find.textContaining('毎週 3/3'), findsOneWidget);
+
+    await tester.tap(find.textContaining('毎週ドラマ').first);
+    await tester.pumpAndSettle();
+    expect(find.text('毎週（表示中 3 回中 1 回目）'), findsOneWidget);
+    expect(find.text('この回を削除'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('毎週予約をすべて削除'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('毎週予約をすべて削除'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('毎週予約 3 件をすべて削除しますか'), findsOneWidget);
+    await tester.tap(
+      find.descendant(of: find.byType(AlertDialog), matching: find.text('削除')),
+    );
+    await pumpFrames(tester);
+
+    expect(fixture.schedules.items, isEmpty);
+    expect(find.text('予約はありません'), findsOneWidget);
+  });
+
+  testWidgets('recurrence selector renders on the TV variant', (
+    tester,
+  ) async {
+    usePhoneSize(tester);
+    final fixture = Fixture();
+    final event = EpgEvent(
+      eventId: 0x1234,
+      start: DateTime.parse('2027-01-07T20:00:00+09:00'),
+      duration: const Duration(minutes: 30),
+      title: 'テスト番組',
+    );
+    await tester.pumpWidget(
+      fixture.formApp(
+        ScheduleFormPage.fromEpg(testReg, channel: testChannel, event: event),
+        variant: AppVariant.tv,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.text('繰り返し'));
+    await tester.pumpAndSettle();
+    expect(find.text('繰り返し'), findsOneWidget);
+    expect(find.text('一回録画'), findsOneWidget);
+  });
+
+  testWidgets(
+    'a native recurring reservation is labelled and cannot be '
+    'time-changed',
+    (tester) async {
+      usePhoneSize(tester);
+      final fixture = Fixture(
+        schedules: FakeSchedules([
+          sampleSchedule(
+            id: '101',
+            // Thursday, matching the w4 rule (plan 200).
+            start: DateTime.parse('2026-12-10T15:00:00+09:00'),
+            title: '夕方ニュース',
+            conditionId: 'w4',
+          ),
+        ]),
+      );
+      await tester.pumpWidget(fixture.app());
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('予約'));
+      await tester.pumpAndSettle();
+      // The row carries the rule's label, not a chain position.
+      expect(find.textContaining('毎週'), findsOneWidget);
+      expect(find.textContaining('毎週 1/'), findsNothing);
+
+      await tester.tap(find.textContaining('夕方ニュース').first);
+      await tester.pumpAndSettle();
+      expect(find.text('繰り返し'), findsOneWidget);
+      expect(find.text('毎週'), findsOneWidget);
+      // Deleting the single entry cancels the whole
+      // recurrence, so the button is the plain delete, and
+      // the time change — a delete + create that would drop
+      // the rule — is disabled.
+      expect(find.text('削除'), findsOneWidget);
+      expect(find.text('この回を削除'), findsNothing);
+      final timeChange = tester.widget<OutlinedButton>(
+        find.ancestor(
+          of: find.text('時刻を変更'),
+          matching: find.byType(OutlinedButton),
+        ),
+      );
+      expect(timeChange.onPressed, isNull);
+    },
+  );
+
   testWidgets('conflict warning can be accepted', (tester) async {
     usePhoneSize(tester);
     final fixture = Fixture();
@@ -769,6 +1237,29 @@ void main() {
     await tester.tap(find.text('このまま作成'));
     await pumpFrames(tester);
     expect(fixture.schedules.items, hasLength(2));
+    // Proceeding past the conflict warning sends the create
+    // with priorityFlag 1: the device refuses an overlapping
+    // create with Fault 830 without it (plan 196 / 197).
+    expect(fixture.schedules.lastCreated!.priorityFlag, 1);
+  });
+
+  testWidgets('create without a conflict keeps the form priority flag', (
+    tester,
+  ) async {
+    usePhoneSize(tester);
+    final fixture = Fixture();
+    await tester.pumpWidget(fixture.app());
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('予約'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('新規予約'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('予約を作成'));
+    await pumpFrames(tester);
+
+    expect(fixture.schedules.items, hasLength(2));
+    expect(fixture.schedules.lastCreated!.priorityFlag, 0);
   });
 
   testWidgets('delete flow removes the reservation', (tester) async {
@@ -1401,7 +1892,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('再生画質'), findsOneWidget);
-    expect(find.text('元画質 (DR)'), findsOneWidget);
+    expect(find.text('DR'), findsOneWidget);
     expect(find.text('モバイル'), findsOneWidget);
 
     // No selection change: the engine receives the original res.
@@ -1447,7 +1938,7 @@ void main() {
 
   Finder qualityButton() => find.descendant(
     of: find.byType(TitleDetailView),
-    matching: find.byType(SegmentedButton<bool>),
+    matching: find.byType(SegmentedButton<PlaybackQuality>),
   );
 
   testWidgets(
@@ -1468,9 +1959,12 @@ void main() {
 
       // The saved mobile choice is the starting selection, and
       // playback uses it without the choice being touched.
-      expect(tester.widget<SegmentedButton<bool>>(qualityButton()).selected, {
-        true,
-      });
+      expect(
+        tester
+            .widget<SegmentedButton<PlaybackQuality>>(qualityButton())
+            .selected,
+        {PlaybackQuality.mobile},
+      );
       await tester.tap(find.text('再生'));
       await tester.pumpAndSettle();
       expect(engine.lastRes?.quality, 'mobile');
@@ -1478,7 +1972,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // Changing the choice writes back to the saved value.
-      await tester.tap(find.text('元画質 (DR)'));
+      await tester.tap(find.text('DR'));
       await tester.pumpAndSettle();
       expect(await fixture.keyValues.read('playback_use_mobile'), 'false');
       await tester.tap(find.text('再生'));
@@ -1505,9 +1999,12 @@ void main() {
       await tester.pumpAndSettle();
 
       // Nothing saved: the original quality is the start.
-      expect(tester.widget<SegmentedButton<bool>>(qualityButton()).selected, {
-        false,
-      });
+      expect(
+        tester
+            .widget<SegmentedButton<PlaybackQuality>>(qualityButton())
+            .selected,
+        {PlaybackQuality.dr},
+      );
 
       await tester.tap(find.text('モバイル'));
       await tester.pumpAndSettle();
@@ -1517,9 +2014,12 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('モバイル付きタイトル'));
       await tester.pumpAndSettle();
-      expect(tester.widget<SegmentedButton<bool>>(qualityButton()).selected, {
-        true,
-      });
+      expect(
+        tester
+            .widget<SegmentedButton<PlaybackQuality>>(qualityButton())
+            .selected,
+        {PlaybackQuality.mobile},
+      );
     },
   );
 
@@ -1656,7 +2156,7 @@ void main() {
 
     expect(find.text('ライブ番組A'), findsWidgets);
     expect(find.text('再生画質'), findsOneWidget);
-    expect(find.text('元画質 (DR)'), findsOneWidget);
+    expect(find.text('DR'), findsOneWidget);
     expect(find.text('モバイル'), findsOneWidget);
 
     // No selection change: the engine receives the original res.

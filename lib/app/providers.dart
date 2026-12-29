@@ -15,8 +15,13 @@ import '../core/core.dart';
 import '../core/dtcp/chase_resume.dart';
 import '../ui/epg_reserved_style.dart';
 import '../ui/nasuka_speech_policy.dart';
+import '../ui/player_deinterlace_policy.dart';
+import '../ui/auto_record_policy.dart';
+import '../ui/schedule_destination.dart';
 import '../ui/player_hwdec_policy.dart';
 import 'ake_socket.dart';
+import 'auto_record_checker.dart';
+import 'background_session_notifier.dart';
 import 'app_icon.dart';
 import 'credential_downloads.dart';
 import 'debug_log.dart';
@@ -42,19 +47,20 @@ final httpClientProvider = Provider<http.Client>((ref) => http.Client());
 final androidSdkIntProvider = Provider<int?>((ref) => null);
 
 /// The Tailscale platform helper (plan 175; see
-/// app/tailscale.dart). Inert on non-Android platforms: every
-/// call answers its safe default there.
+/// app/tailscale.dart). Unsupported platforms answer safe
+/// defaults; iOS supports opening the Tailscale app.
 final tailscaleHelperProvider = Provider<TailscaleHelper>(
   (ref) => TailscaleHelper(),
 );
 
-/// Whether the Tailscale app is installed (plan 175). Always
-/// false off Android. The settings screen shows its Tailscale
-/// entry on this, and the startup guard reads it to decide
-/// whether it can apply at all.
+/// Whether the Tailscale app is installed (plan 175). The
+/// Android settings entry and startup guard read it; iOS
+/// shows its entry regardless because this answer can be a
+/// false negative in a sideload host (see
+/// tailscaleLaunchTileVisible), and logs it on launch.
 final tailscaleInstalledProvider = FutureProvider<bool>((ref) async {
   final helper = ref.watch(tailscaleHelperProvider);
-  if (!helper.isAndroid) return false;
+  if (!helper.isAndroid && !helper.isIOS) return false;
   return helper.isTailscaleInstalled();
 });
 
@@ -456,41 +462,231 @@ final epgReservedStyleProvider =
       EpgReservedStyleNotifier.new,
     );
 
-/// The playback quality every viewing starts with (Discord
-/// request, 2026-11-21): false = the content's original quality
-/// (DR / 3倍 as recorded), true = the mobile transcode. One
-/// value serves live viewing and recordings alike — the plan-33
-/// choice is the same original/mobile pair on both detail
-/// screens. The value is the single one the settings screen's
-/// default and the detail screens' choices both read and
-/// write: changing the quality on a detail screen updates it,
-/// so the next viewing starts where the last one left off.
-/// Nothing stored means the variant's starting quality
-/// (app/variant.dart): the original quality for the standard
-/// edition, the mobile transcode for the TV edition.
-class PlaybackQualityNotifier extends Notifier<bool> {
-  static const _key = 'playback_use_mobile';
+/// The playback quality every viewing starts with: an
+/// explicit DR / 3倍 / モバイル choice (fork import: tak's
+/// torne mobile HB KAI; the model and its per-content
+/// fallback live in core/playback_quality.dart). One value
+/// serves live viewing and recordings alike — the choice is
+/// the same on both detail screens, each presenting only
+/// the qualities its content actually offers. The value is
+/// the single one the settings screen's default and the
+/// detail screens' choices both read and write: changing
+/// the quality on a detail screen updates it, so the next
+/// viewing starts where the last one left off.
+///
+/// Persistence migrates the legacy boolean
+/// ('playback_use_mobile', false = the original quality,
+/// true = the mobile transcode): a stored explicit value
+/// ('playback_quality') wins, the legacy boolean is read
+/// when no explicit value exists, and every write stores
+/// both — the boolean as mobile-or-not — so a downgrade to
+/// a build predating the explicit model keeps the closest
+/// equivalent of the choice. Nothing stored means the
+/// variant's starting quality (app/variant.dart): DR for
+/// the standard edition, the mobile transcode for the TV
+/// edition.
+class PlaybackQualityNotifier extends Notifier<PlaybackQuality> {
+  static const _key = 'playback_quality';
+  static const _legacyKey = 'playback_use_mobile';
 
   @override
-  bool build() {
+  PlaybackQuality build() {
     final variant = ref.watch(appVariantProvider);
     final store = ref.watch(keyValueStoreProvider);
     Future.microtask(() async {
-      final value = await store.read(_key);
-      if (value != null) state = value == 'true';
+      final explicit = parsePlaybackQuality(await store.read(_key));
+      final restored =
+          explicit ??
+          playbackQualityFromLegacyUseMobile(await store.read(_legacyKey));
+      if (restored != null && ref.mounted) state = restored;
     });
-    return variant.defaultUseMobilePlayback;
+    return variant.defaultPlaybackQuality;
   }
 
-  Future<void> set(bool useMobile) async {
-    state = useMobile;
-    await ref.read(keyValueStoreProvider).write(_key, '$useMobile');
+  Future<void> set(PlaybackQuality quality) async {
+    state = quality;
+    final store = ref.read(keyValueStoreProvider);
+    await store.write(_key, quality.value);
+    await store.write(
+      _legacyKey,
+      quality == PlaybackQuality.mobile ? 'true' : 'false',
+    );
   }
 }
 
-final playbackQualityProvider = NotifierProvider<PlaybackQualityNotifier, bool>(
-  PlaybackQualityNotifier.new,
-);
+final playbackQualityProvider =
+    NotifierProvider<PlaybackQualityNotifier, PlaybackQuality>(
+      PlaybackQualityNotifier.new,
+    );
+
+/// The viewer's recording-destination (internal / external HDD)
+/// choice, remembered per device (plan 191). The meaning follows
+/// the playback-quality memory (plan 111): the saved value is the
+/// next form's starting value, and changing the choice in the
+/// form writes the saved value back. The memory is keyed by
+/// device (see [nasneDisplayNameKey]) because HDD identities
+/// differ per unit — one global value could point at a drive
+/// another unit does not have. The whole map lives in its own
+/// key-value entry, apart from the registration records, so a
+/// corrupt value degrades to "no memory" and can never erase a
+/// registration. The restore is guarded like the other settings
+/// notifiers: a choice made before the stored value lands is
+/// never overwritten by it.
+class RecordDestinationMemoryNotifier extends Notifier<Map<String, String>> {
+  static const _key = 'record_destinations';
+  bool _dirty = false;
+
+  @override
+  Map<String, String> build() {
+    _dirty = false;
+    final store = ref.watch(keyValueStoreProvider);
+    Future.microtask(() async {
+      final raw = await store.read(_key);
+      if (!ref.mounted || _dirty) return;
+      final restored = parseRecordDestinationMemory(raw);
+      if (restored.isNotEmpty) state = restored;
+    });
+    return const {};
+  }
+
+  /// Remembers [destinationId] as [reg]'s starting destination
+  /// and persists the whole map. Values that are not a
+  /// destination id are ignored (never stored).
+  Future<void> remember(RegisteredNasne reg, String destinationId) async {
+    if (!isRecordDestinationId(destinationId)) return;
+    final key = nasneDisplayNameKey(reg);
+    if (state[key] == destinationId) return;
+    final next = {...state, key: destinationId};
+    _dirty = true;
+    state = Map.unmodifiable(next);
+    await ref
+        .read(keyValueStoreProvider)
+        .write(_key, encodeRecordDestinationMemory(next));
+  }
+}
+
+final recordDestinationMemoryProvider =
+    NotifierProvider<RecordDestinationMemoryNotifier, Map<String, String>>(
+      RecordDestinationMemoryNotifier.new,
+    );
+
+/// The viewer's おまかせ録画 rules (plan 192), in priority
+/// order. The rules live in their own key-value entry, apart
+/// from the registrations and from the volatile run state
+/// (the consumed-once record below), and this key is written
+/// only by [save] — an explicit viewer edit. A checker run
+/// never writes it, so a stored value that does not parse is
+/// never overwritten by anything automatic: [AutoRecordRulesState.corrupt]
+/// reports it, the rules read as empty, and only a viewer edit
+/// (which calls [save]) replaces the value.
+class AutoRecordRulesState {
+  const AutoRecordRulesState({required this.rules, this.corrupt = false});
+
+  final List<AutoRecordRule> rules;
+
+  /// The stored value was present but not a rule list. The
+  /// value itself is left untouched until the viewer saves.
+  final bool corrupt;
+}
+
+class AutoRecordRulesNotifier extends Notifier<AutoRecordRulesState> {
+  static const _key = 'auto_record_rules';
+  bool _dirty = false;
+
+  @override
+  AutoRecordRulesState build() {
+    _dirty = false;
+    final store = ref.watch(keyValueStoreProvider);
+    Future.microtask(() async {
+      final raw = await store.read(_key);
+      if (!ref.mounted || _dirty) return;
+      final parsed = tryParseAutoRecordRules(raw);
+      if (parsed == null) {
+        state = const AutoRecordRulesState(rules: [], corrupt: true);
+      } else if (parsed.isNotEmpty) {
+        state = AutoRecordRulesState(rules: parsed);
+      }
+    });
+    return const AutoRecordRulesState(rules: []);
+  }
+
+  /// Persists [rules] as the whole rule list. This is the only
+  /// writer of the rules key, and every call site is a viewer
+  /// edit on the auto-record screen (add / edit / reorder /
+  /// toggle / delete, plan 192).
+  Future<void> save(List<AutoRecordRule> rules) async {
+    _dirty = true;
+    state = AutoRecordRulesState(rules: List.unmodifiable(rules));
+    await ref
+        .read(keyValueStoreProvider)
+        .write(_key, encodeAutoRecordRules(rules));
+    ref.read(diagLogProvider)(
+      DiagCategory.autoRecord,
+      'rules saved: count=${rules.length}',
+    );
+  }
+}
+
+final autoRecordRulesProvider =
+    NotifierProvider<AutoRecordRulesNotifier, AutoRecordRulesState>(
+      AutoRecordRulesNotifier.new,
+    );
+
+/// The consumed-once record for おまかせ録画 (plan 192): rule
+/// id -> the event key the rule fired on. Volatile run state,
+/// so it lives in its own key-value entry, apart from the
+/// rules: a corrupt value here degrades to "nothing consumed"
+/// and can never erase a rule.
+class AutoRecordConsumedNotifier extends Notifier<Map<String, String>> {
+  static const _key = 'auto_record_consumed_once';
+  bool _dirty = false;
+
+  @override
+  Map<String, String> build() {
+    _dirty = false;
+    final store = ref.watch(keyValueStoreProvider);
+    Future.microtask(() async {
+      final raw = await store.read(_key);
+      if (!ref.mounted || _dirty) return;
+      final restored = parseAutoRecordConsumed(raw);
+      if (restored.isNotEmpty) state = restored;
+    });
+    return const {};
+  }
+
+  /// Replaces the record with the checker's post-run record
+  /// and persists it (awaited: consumption must not be lost to
+  /// a process exit between runs, or a once-only rule could
+  /// fire twice).
+  Future<void> replaceAll(Map<String, String> consumed) async {
+    _dirty = true;
+    state = Map.unmodifiable(consumed);
+    await ref
+        .read(keyValueStoreProvider)
+        .write(_key, encodeAutoRecordConsumed(consumed));
+  }
+}
+
+final autoRecordConsumedProvider =
+    NotifierProvider<AutoRecordConsumedNotifier, Map<String, String>>(
+      AutoRecordConsumedNotifier.new,
+    );
+
+/// The last checker run's result, for the auto-record screen's
+/// result area. Session-only: a run the viewer has not seen
+/// the outcome of is not replayed after a restart; the created
+/// reservations themselves are on the devices.
+class AutoRecordLastResultNotifier extends Notifier<AutoRecordRunResult?> {
+  @override
+  AutoRecordRunResult? build() => null;
+
+  void set(AutoRecordRunResult result) => state = result;
+}
+
+final autoRecordLastResultProvider =
+    NotifierProvider<AutoRecordLastResultNotifier, AutoRecordRunResult?>(
+      AutoRecordLastResultNotifier.new,
+    );
 
 /// The viewer's playback buffer choice (plan 126): how much
 /// content the playback path banks ahead of the play position,
@@ -526,12 +722,57 @@ final playbackBufferProvider = NotifierProvider<PlaybackBufferNotifier, int>(
   PlaybackBufferNotifier.new,
 );
 
+/// The background-pause auto-release delay (fork import,
+/// mod.15): how many minutes a viewing paused in the
+/// background may hold the unit's tuner / stream slot
+/// before the session releases it (0 = never). The choices
+/// and the countdown wording live in
+/// app/background_session_notifier.dart. Mobile only in
+/// effect — the player screen gates the flow to iOS /
+/// Android non-TV — and the settings screen shows the
+/// choice on the same terms.
+class BackgroundIdleReleaseMinutesNotifier extends Notifier<int> {
+  static const _key = 'background_idle_release_minutes';
+  bool _dirty = false;
+
+  @override
+  int build() {
+    _dirty = false;
+    final store = ref.watch(keyValueStoreProvider);
+    Future.microtask(() async {
+      final value = await store.read(_key);
+      // A viewer decision in this session wins over a late
+      // restore, and a corrupt stored value reads as the
+      // default rather than disabling the release.
+      if (!_dirty) state = parseBackgroundIdleReleaseMinutes(value);
+    });
+    return backgroundIdleReleaseDefaultMinutes;
+  }
+
+  Future<void> set(int minutes) async {
+    final normalized = normalizeBackgroundIdleReleaseMinutes(minutes);
+    _dirty = true;
+    state = normalized;
+    await ref.read(keyValueStoreProvider).write(_key, '$normalized');
+  }
+}
+
+final backgroundIdleReleaseMinutesProvider =
+    NotifierProvider<BackgroundIdleReleaseMinutesNotifier, int>(
+      BackgroundIdleReleaseMinutesNotifier.new,
+    );
+
 /// The viewer's video decode mode (plan 139): how much of the
 /// video decoding mpv may hand to the device's hardware
 /// decoder (see ui/player_hwdec_policy.dart for the modes and
-/// the failure they answer). The state is a VideoHwdecMode;
-/// auto — nothing stored — leaves mpv's and media_kit_video's
-/// defaults exactly as they were. The player screen snapshots
+/// the failure they answer). The state is a VideoHwdecMode.
+/// Nothing stored means the variant's starting mode
+/// (ui/player_hwdec_policy.dart, plan 193): auto for the
+/// standard edition — which leaves mpv's and media_kit_video's
+/// defaults exactly as they were — and full software for the
+/// TV edition's first run. A stored value always wins over
+/// the starting mode, exactly as stored, and the restore
+/// never writes anything back. The player screen snapshots
 /// the value as it opens, so a change applies from the next
 /// playback.
 class VideoHwdecModeNotifier extends Notifier<VideoHwdecMode> {
@@ -539,12 +780,16 @@ class VideoHwdecModeNotifier extends Notifier<VideoHwdecMode> {
 
   @override
   VideoHwdecMode build() {
+    final variant = ref.watch(appVariantProvider);
     final store = ref.watch(keyValueStoreProvider);
     Future.microtask(() async {
       final value = await store.read(_key);
+      // Nothing stored: keep the variant's starting mode.
+      // Only an actually stored value replaces it.
+      if (value == null || !ref.mounted) return;
       state = parseVideoHwdecMode(value);
     });
-    return VideoHwdecMode.auto;
+    return defaultVideoHwdecMode(isTv: variant.isTv);
   }
 
   Future<void> set(VideoHwdecMode mode) async {
@@ -557,6 +802,162 @@ final videoHwdecModeProvider =
     NotifierProvider<VideoHwdecModeNotifier, VideoHwdecMode>(
       VideoHwdecModeNotifier.new,
     );
+
+/// The viewer's deinterlace mode (plan 187): whether mpv
+/// removes the comb artifacts of interlaced video (see
+/// ui/player_deinterlace_policy.dart for the modes and the
+/// property each one sets). The state is a DeinterlaceMode;
+/// auto — nothing stored — is the default. The player screen
+/// snapshots the value as it opens, so a change applies from
+/// the next playback.
+class DeinterlaceModeNotifier extends Notifier<DeinterlaceMode> {
+  static const _key = 'deinterlace_mode';
+
+  @override
+  DeinterlaceMode build() {
+    final store = ref.watch(keyValueStoreProvider);
+    Future.microtask(() async {
+      final value = await store.read(_key);
+      state = parseDeinterlaceMode(value);
+    });
+    return DeinterlaceMode.auto;
+  }
+
+  Future<void> set(DeinterlaceMode mode) async {
+    state = mode;
+    await ref.read(keyValueStoreProvider).write(_key, mode.name);
+  }
+}
+
+final deinterlaceModeProvider =
+    NotifierProvider<DeinterlaceModeNotifier, DeinterlaceMode>(
+      DeinterlaceModeNotifier.new,
+    );
+
+/// Persisted player volume (0-100). Slider and gesture updates
+/// change the state immediately; the write is deferred to
+/// [PlayerVolumeNotifier.save] so a drag does not write the
+/// settings store on every pointer event.
+class PlayerVolumeNotifier extends Notifier<double> {
+  static const key = 'player_volume_v1';
+  bool _dirty = false;
+
+  @override
+  double build() {
+    _restore();
+    return 100.0;
+  }
+
+  Future<void> _restore() async {
+    try {
+      final raw = await ref.read(keyValueStoreProvider).read(key);
+      final value = raw == null ? null : double.tryParse(raw);
+      if (value != null && value.isFinite && !_dirty) {
+        state = value.clamp(0.0, 100.0).toDouble();
+      }
+    } catch (_) {
+      // A broken settings store keeps the default volume.
+    }
+  }
+
+  void setVolume(double value) {
+    if (!value.isFinite) return;
+    _dirty = true;
+    state = value.clamp(0.0, 100.0).toDouble();
+  }
+
+  Future<void> save() async {
+    try {
+      await ref.read(keyValueStoreProvider).write(key, state.toString());
+    } catch (_) {
+      // The next change retries the write.
+    }
+  }
+}
+
+final playerVolumeProvider = NotifierProvider<PlayerVolumeNotifier, double>(
+  PlayerVolumeNotifier.new,
+);
+
+/// Persisted player mute flag. The stored volume is kept intact
+/// while muted; only the effective output volume becomes zero.
+class PlayerMutedNotifier extends Notifier<bool> {
+  static const key = 'player_muted_v1';
+  bool _dirty = false;
+
+  @override
+  bool build() {
+    _restore();
+    return false;
+  }
+
+  Future<void> _restore() async {
+    try {
+      final raw = await ref.read(keyValueStoreProvider).read(key);
+      if (raw != null && !_dirty) state = raw == 'true';
+    } catch (_) {
+      // A broken settings store keeps sound on.
+    }
+  }
+
+  void setMuted(bool value) {
+    _dirty = true;
+    state = value;
+  }
+
+  Future<void> save() async {
+    try {
+      await ref
+          .read(keyValueStoreProvider)
+          .write(key, state ? 'true' : 'false');
+    } catch (_) {
+      // The next change retries the write.
+    }
+  }
+}
+
+final playerMutedProvider = NotifierProvider<PlayerMutedNotifier, bool>(
+  PlayerMutedNotifier.new,
+);
+
+/// Windows only: show the player operation menu by clicking the
+/// picture instead of by moving the mouse over it. Default off,
+/// preserving the stock hover controls.
+class PlayerClickOsdNotifier extends Notifier<bool> {
+  static const key = 'player_click_osd_v1';
+  bool _dirty = false;
+
+  @override
+  bool build() {
+    _restore();
+    return false;
+  }
+
+  Future<void> _restore() async {
+    try {
+      final raw = await ref.read(keyValueStoreProvider).read(key);
+      if (raw != null && !_dirty) state = raw == 'true';
+    } catch (_) {
+      // A broken settings store keeps the stock controls.
+    }
+  }
+
+  Future<void> setEnabled(bool value) async {
+    _dirty = true;
+    state = value;
+    try {
+      await ref
+          .read(keyValueStoreProvider)
+          .write(key, value ? 'true' : 'false');
+    } catch (_) {
+      // The in-memory choice still applies for this run.
+    }
+  }
+}
+
+final playerClickOsdProvider = NotifierProvider<PlayerClickOsdNotifier, bool>(
+  PlayerClickOsdNotifier.new,
+);
 
 /// The Niconico Jikkyo overlay's master switch (plan 176):
 /// whether viewings show the comment overlay. Default off —
@@ -628,11 +1029,58 @@ class JikkyoSettingsNotifier extends Notifier<JikkyoSettings> {
   }
 
   Future<void> setOpacity(int opacityPercent) {
-    if (!jikkyoOpacityOptions.contains(opacityPercent)) {
+    if (opacityPercent < 0 || opacityPercent > 100) {
       return Future.value();
     }
     return _update(state.copyWith(opacityPercent: opacityPercent));
   }
+
+  Future<void> setFontSizePercent(int percent) {
+    if (percent < jikkyoFontSizePercentMin ||
+        percent > jikkyoFontSizePercentMax) {
+      return Future.value();
+    }
+    return _update(state.copyWith(fontSizePercent: percent));
+  }
+
+  Future<void> setSpeedPercent(int percent) {
+    if (percent < jikkyoSpeedPercentMin || percent > jikkyoSpeedPercentMax) {
+      return Future.value();
+    }
+    return _update(state.copyWith(speedPercent: percent));
+  }
+
+  Future<void> setBaseColorValue(int value) =>
+      _update(state.copyWith(baseColorValue: 0xFF000000 | (value & 0xFFFFFF)));
+
+  Future<void> setOutlineColorValue(int value) => _update(
+    state.copyWith(outlineColorValue: 0xFF000000 | (value & 0xFFFFFF)),
+  );
+
+  Future<void> setOutlineWidthTenths(int tenths) {
+    if (tenths < jikkyoOutlineWidthAuto ||
+        tenths > jikkyoOutlineWidthTenthsMax) {
+      return Future.value();
+    }
+    return _update(state.copyWith(outlineWidthTenths: tenths));
+  }
+
+  Future<void> setMaxPerSecond(int count) {
+    if (count < 0 || count > jikkyoMaxPerSecondMax) {
+      return Future.value();
+    }
+    return _update(state.copyWith(maxPerSecond: count));
+  }
+
+  Future<void> setUsePosterSize(bool enabled) =>
+      _update(state.copyWith(usePosterSize: enabled));
+
+  Future<void> setUsePosterPosition(bool enabled) =>
+      _update(state.copyWith(usePosterPosition: enabled));
+
+  /// Display choices only back to their defaults; timing,
+  /// NG words and channel mappings stay.
+  Future<void> resetDisplay() => _update(state.resetDisplay());
 
   Future<void> setTextSize(JikkyoTextSizePreset size) =>
       _update(state.copyWith(textSize: size));
@@ -641,7 +1089,7 @@ class JikkyoSettingsNotifier extends Notifier<JikkyoSettings> {
       _update(state.copyWith(speed: speed));
 
   Future<void> setMaxConcurrent(int count) {
-    if (!jikkyoMaxConcurrentOptions.contains(count)) {
+    if (count < jikkyoMaxConcurrentMin || count > jikkyoMaxConcurrentMax) {
       return Future.value();
     }
     return _update(state.copyWith(maxConcurrentComments: count));
@@ -719,6 +1167,7 @@ final storeDirectoryProvider = Provider<Directory?>((ref) => null);
 class DebugSettingsNotifier extends Notifier<DebugSettings> {
   static const _masterKey = 'debug_mode_enabled';
   static const _categoriesKey = 'debug_categories';
+  static const _knownCategoriesKey = 'debug_categories_known';
 
   @override
   DebugSettings build() {
@@ -726,10 +1175,24 @@ class DebugSettingsNotifier extends Notifier<DebugSettings> {
     Future.microtask(() async {
       final master = await store.read(_masterKey);
       final categories = await store.read(_categoriesKey);
+      final knownCategories = await store.read(_knownCategoriesKey);
       state = DebugSettings(
         master: master == 'true',
-        categories: DebugSettings.decodeCategories(categories),
+        categories: DebugSettings.decodeCategories(
+          categories,
+          knownRaw: knownCategories,
+        ),
       );
+      // Persist the migration: newly added switches have just
+      // defaulted on, and recording them as known from here
+      // makes a later explicit off stick.
+      if (knownCategories != DebugSettings.encodeKnownCategories()) {
+        await store.write(_categoriesKey, state.encodeCategories());
+        await store.write(
+          _knownCategoriesKey,
+          DebugSettings.encodeKnownCategories(),
+        );
+      }
     });
     return const DebugSettings();
   }
@@ -747,9 +1210,12 @@ class DebugSettingsNotifier extends Notifier<DebugSettings> {
       next.remove(category);
     }
     state = state.copyWith(categories: next);
-    await ref
-        .read(keyValueStoreProvider)
-        .write(_categoriesKey, state.encodeCategories());
+    final store = ref.read(keyValueStoreProvider);
+    await store.write(_categoriesKey, state.encodeCategories());
+    await store.write(
+      _knownCategoriesKey,
+      DebugSettings.encodeKnownCategories(),
+    );
   }
 }
 
@@ -938,9 +1404,13 @@ DeviceServices assembleDeviceServices(
     pvrControlUrl: pvr,
   );
   return DeviceServices(
-    deviceInfo: WebApiDeviceInfoService(plain),
+    // DeviceInfo also carries the antenna measurement
+    // Start/Stop POSTs, which require X-DTVToken; the
+    // tokenless transport made those fail client-side
+    // before any request was sent.
+    deviceInfo: WebApiDeviceInfoService(authed),
     settings: WebApiSettingsService(authed),
-    schedules: SoapScheduleService(soap: soap, controlUrl: xsrs),
+    schedules: SoapScheduleService(soap: soap, controlUrl: xsrs, diagLog: diagLog),
     titles: catalog,
     metadata: metadata,
     live: DlnaLiveCatalogService(metadata: metadata),
@@ -1016,9 +1486,9 @@ class HomeAssistantState {
   final bool enabled;
 
   /// Whether the assistant has ever been summoned on this
-  /// install. The speech-suffix setting in the settings screen
-  /// is gated on this: the setting stays hidden until the
-  /// Easter egg has been found (plan 166).
+  /// install. This seen record is kept after dismissal; the
+  /// speech-suffix setting itself is shown only while
+  /// [enabled] (plan 166).
   final bool everActivated;
 
   final HomeAssistantStage stage;
@@ -1195,53 +1665,161 @@ final appIconSwitcherProvider = Provider<AppIconSwitcher>(
 );
 
 /// The launcher icon selected in the settings screen
-/// (plan 173), persisted like the Nasuka suffix. The platform
-/// side keeps its own state (the enabled activity-alias on
-/// Android, the alternate icon on iOS) across restarts, so
-/// this provider only records the choice and drives changes;
-/// nothing re-applies it at startup.
+/// (plan 173), persisted like the Nasuka suffix.
+///
+/// The recorded choice is confirmed only after the platform
+/// accepts a switch. Saving first left a false record behind
+/// when Android ended the process during the activity-alias
+/// change: the settings screen showed the new choice while
+/// the launcher kept the old icon. On Android, startup also
+/// reads the effectively enabled aliases and repairs a
+/// mismatch against the stored choice (or the default when
+/// nothing is stored), including a switch interrupted
+/// halfway.
 class AppIconChoiceNotifier extends Notifier<AppIconChoice> {
   static const storageKey = 'app_icon_choice';
-  bool _dirty = false;
+
+  Future<void> _queue = Future<void>.value();
+  Object? _restoreStore;
+
+  DiagLog get _diag => ref.read(diagLogProvider);
+
+  Future<T> _enqueue<T>(Future<T> Function() operation) {
+    final result = _queue.then((_) => operation());
+    _queue = result.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    return result;
+  }
 
   @override
   AppIconChoice build() {
-    _dirty = false;
     final store = ref.watch(keyValueStoreProvider);
-    Future.microtask(() async {
-      final raw = await store.read(storageKey);
-      // A set() that landed before this restore must not be
-      // overwritten by the value it replaced.
-      if (!ref.mounted || _dirty) return;
-      state = AppIconChoice.fromId(raw);
-    });
+    if (!identical(_restoreStore, store)) {
+      _restoreStore = store;
+      unawaited(_enqueue(() => _restoreAndReconcile(store)));
+    }
     return AppIconChoice.newIcon;
   }
 
-  /// Persists [choice] and applies it through the platform
-  /// switch; returns whether the platform took it (false on
+  Future<void> _restoreAndReconcile(KeyValueStore store) async {
+    final raw = await store.read(storageKey);
+    if (!ref.mounted) return;
+    final stored = AppIconChoice.fromId(raw);
+    final switcher = ref.read(appIconSwitcherProvider);
+    if (!switcher.supportsStartupReconcile) {
+      state = stored;
+      return;
+    }
+
+    _diag(
+      DiagCategory.ui,
+      'app icon reconcile: stored=${stored.id} '
+      'raw=${raw == null ? 'absent' : 'present'}',
+    );
+    final platform = await switcher.currentState();
+    if (!ref.mounted) return;
+    if (platform == null) {
+      state = stored;
+      _diag(
+        DiagCategory.ui,
+        'app icon reconcile: platform state unknown; '
+        'keeping stored=${stored.id}',
+      );
+      return;
+    }
+
+    final enabled = platform.enabledChoices;
+    final enabledText = enabled.isEmpty
+        ? 'none'
+        : enabled.map((choice) => choice.id).join(',');
+    if (platform.isExactly(stored)) {
+      state = stored;
+      _diag(DiagCategory.ui, 'app icon reconcile: ok enabled=$enabledText');
+      return;
+    }
+
+    _diag(
+      DiagCategory.ui,
+      'app icon reconcile: mismatch enabled=$enabledText '
+      'stored=${stored.id}; repairing',
+    );
+    final repaired = await switcher.apply(stored);
+    if (!ref.mounted) return;
+    if (repaired) {
+      state = stored;
+      await store.write(storageKey, stored.id);
+      _diag(DiagCategory.ui, 'app icon reconcile: repaired to ${stored.id}');
+      return;
+    }
+
+    if (enabled.length == 1) {
+      final actual = enabled.single;
+      state = actual;
+      await store.write(storageKey, actual.id);
+      _diag(
+        DiagCategory.ui,
+        'app icon reconcile: repair failed; synced to '
+        'actual=${actual.id}',
+      );
+      return;
+    }
+
+    state = stored;
+    _diag(
+      DiagCategory.ui,
+      'app icon reconcile: repair failed with '
+      'enabled=$enabledText; keeping stored=${stored.id}',
+    );
+  }
+
+  /// Applies [choice] through the platform switch and, only
+  /// after the platform accepts it, confirms it in state and
+  /// storage. Returns whether the platform took it (false on
   /// the desktop platforms, which have no switch to take it).
   ///
   /// When the platform has a switch but refuses the change —
   /// the alternate-icon call can be rejected, e.g. under
-  /// LiveContainer (plan 181) — the recorded choice rolls back
-  /// to the one in force before the attempt, so the settings
-  /// screen keeps showing the icon actually in use. On a
-  /// platform with no switch nothing can fail: the choice is
-  /// recorded as before.
-  Future<bool> set(AppIconChoice choice) async {
-    _dirty = true;
-    final previous = state;
-    state = choice;
-    final store = ref.read(keyValueStoreProvider);
-    await store.write(storageKey, choice.id);
-    final switcher = ref.read(appIconSwitcherProvider);
-    final applied = await switcher.apply(choice);
-    if (!applied && switcher.isSupported) {
+  /// LiveContainer (plan 181) — the previous choice stays in
+  /// force. On a platform with no switch nothing can fail:
+  /// the choice is recorded as before.
+  Future<bool> set(AppIconChoice choice) {
+    return _enqueue(() async {
+      final previous = state;
+      final store = ref.read(keyValueStoreProvider);
+      final switcher = ref.read(appIconSwitcherProvider);
+      _diag(
+        DiagCategory.ui,
+        'app icon switch: start ${previous.id} -> ${choice.id} '
+        'supported=${switcher.isSupported}',
+      );
+      if (!switcher.isSupported) {
+        state = choice;
+        await store.write(storageKey, choice.id);
+        _diag(
+          DiagCategory.ui,
+          'app icon switch: recorded ${choice.id} on an '
+          'unsupported platform',
+        );
+        return false;
+      }
+
+      final applied = await switcher.apply(choice);
+      if (!ref.mounted) return applied;
+      if (applied) {
+        state = choice;
+        await store.write(storageKey, choice.id);
+        _diag(DiagCategory.ui, 'app icon switch: success ${choice.id}');
+        return true;
+      }
+
       state = previous;
       await store.write(storageKey, previous.id);
-    }
-    return applied;
+      _diag(
+        DiagCategory.ui,
+        'app icon switch: failed ${choice.id}; '
+        'keeping ${previous.id}',
+      );
+      return false;
+    });
   }
 }
 

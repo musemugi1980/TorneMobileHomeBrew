@@ -32,6 +32,14 @@ final csEpgGuideProvider = FutureProvider.family<EpgGuide, RegisteredNasne>((
   reg,
 ) async {
   final channels = await ref.watch(csChannelsProvider(reg).future);
+  // A unit without CS channels has no CS guide to fetch. Return
+  // the empty guide directly so all-band consumers (programme
+  // search, the mini guide) can watch this provider without
+  // provoking a version-table request that can only fail or
+  // return nothing.
+  if (channels.isEmpty) {
+    return const EpgGuide(broadcastingType: csBroadcastingType, services: []);
+  }
   return ref
       .watch(deviceServicesProvider(reg))
       .metadata

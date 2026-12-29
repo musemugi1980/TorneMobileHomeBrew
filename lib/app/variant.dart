@@ -11,6 +11,8 @@ library;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../core/playback_quality.dart';
+
 /// Which edition of the app this process is.
 enum AppVariant {
   /// Phones, tablets and desktops. On Android this is the
@@ -29,8 +31,10 @@ enum AppVariant {
   /// not chosen one yet (nothing in the key-value store): the TV
   /// edition starts from the mobile transcode (the low-end TV
   /// hardware it targets is happiest with it), the standard
-  /// edition from the original quality.
-  bool get defaultUseMobilePlayback => isTv;
+  /// edition from DR (which falls back to 3倍 on content that
+  /// offers no DR resource; see core/playback_quality.dart).
+  PlaybackQuality get defaultPlaybackQuality =>
+      isTv ? PlaybackQuality.mobile : PlaybackQuality.dr;
 }
 
 /// The variant of the running app. The bootstrap overrides this

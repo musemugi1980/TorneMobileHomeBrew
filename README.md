@@ -4,13 +4,19 @@ Sony のサポート終了後も、公式ファームウェアの nasne をス�
 
 本リポジトリは、mar1mo-41414 による torne mobile HomeBrew の派生版 (fork) です。オリジナル版の機能に加えて、PIXELA のネットワークチューナー (SB-TV06-WRIP / PIX-BR310W / FMV-NTV1 など) のライブ視聴・番組表・予約・録画にも対応しています。対応機種など詳しくは「PIXELA チューナーについて」を見てください。
 
+## 現状
+
+v1.6.1 をリリースしました。配布物 (IPA / APK / Android TV 版 APK / Mac 版 / Windows 版 / Linux 版) は [GitHub Releases](https://github.com/mar1mo-41414/TorneMobileHomeBrew/releases) から入手できます。
+
+なお、安定版には修正済みのバグが残っていることがあります。修正や新機能は先に dev 版へ入るため、**おすすめは dev 版**です。dev 版は Releases のプレリリース「[開発版 (dev)](https://github.com/mar1mo-41414/TorneMobileHomeBrew/releases/tag/dev)」から入手できます。
+
 ## 機能
 
 - nasne の発見・登録
 - 本体・HDD・チューナー等の情報取得
 - 録画予約の一覧・作成・更新・削除 (録画先の内蔵 / 外付け HDD の選択、番組表の番組詳細からの予約作成にも対応)
 - 録画タイトル一覧の表示 (200 件を超えるタイトルも全件表示、読み込みながら順次表示)
-- 番組表 (EPG) の表示 (地デジ・BS 対応、放送中の番組のそのまま視聴、見ないジャンルの非表示、デスクトップ版ではドラッグでのスクロールにも対応)
+- 番組表 (EPG) の表示 (地デジ・BS・CS 対応、放送中の番組のそのまま視聴、見ないジャンルの非表示、デスクトップ版ではドラッグでのスクロールにも対応)
 - 録画の再生 (DTCP-IP、再生画質の選択: 元画質 / モバイル、シークバーと前後10秒ボタンによるシーク対応)
 - ライブ視聴 (TV視聴): 放送中の番組をチャンネル一覧から選んで視聴 (地デジ / BS / CS のタブ切り替え、サブチャンネルの表示設定に対応。DTCP-IP、再生画質の選択: 元画質 / モバイル)
 - 再生中の字幕表示 (ARIB 字幕) と、主音声 / 副音声の切り替え
@@ -64,7 +70,7 @@ PIXELA チューナーは機種名ではなく、共通のチューナー制御�
 
 ### Android
 
-APK を直接インストールしてください (提供元不明アプリのインストール許可が必要です)。
+APK を直接インストールしてください (提供元不明アプリのインストール許可が必要です)。Android TV / Fire TV 向けには TV 版 APK (TorneMobileHomeBrew-tv-1.6.1.apk) を用意しています。
 
 ### Mac (デスクトップ版)
 
@@ -74,7 +80,7 @@ Mac 版では再生のたびにキーチェーンのパスワードを聞かれ�
 
 ### Windows (デスクトップ版)
 
-Releases から Windows 版の zip をダウンロードし、展開して `TorneMobileHomeBrew-windows-1.5.0/tmhb.exe` を起動してください。
+Releases から Windows 版の zip をダウンロードし、展開して `TorneMobileHomeBrew-windows-1.6.1/tmhb.exe` を起動してください。
 
 ### Linux (デスクトップ版)
 

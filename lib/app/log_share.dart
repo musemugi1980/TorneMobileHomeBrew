@@ -49,6 +49,23 @@ Future<List<File>> collectDebugLogFiles(Directory storeDirectory) async {
   return files;
 }
 
+/// Picks the single newest debug log out of [files] (as listed
+/// by [collectDebugLogFiles], oldest first), for the
+/// latest-only share: field verification sends one log at a
+/// time, and attaching every retained log (up to ten) each
+/// round is noise. The always-on playback ring
+/// (`playback_events.log`) is not a debug log, so it never
+/// wins over a real one; it is picked only when it is the
+/// sole log present. Returns null for an empty list.
+File? latestDebugLogFile(List<File> files) {
+  if (files.isEmpty) return null;
+  final debugLogs = [
+    for (final file in files)
+      if (file.path.split('/').last.startsWith('tmhb-debug-')) file,
+  ];
+  return (debugLogs.isEmpty ? files : debugLogs).last;
+}
+
 /// Copies [files] into `<stagingParent>/tmhb_log_share/` and
 /// returns the copies, in the same order.
 ///
@@ -116,8 +133,17 @@ class DebugLogSharer {
   /// widget's rect in global coordinates: iPad presents the
   /// share sheet as a popover and crashes without an anchor, so
   /// the UI passes its tile's rect; Android ignores it.
-  Future<DebugLogShareOutcome> share({Rect? origin}) async {
-    final files = await collectDebugLogFiles(_storeDirectory);
+  /// With [latestOnly], only the newest debug log is shared
+  /// (see [latestDebugLogFile]) instead of every retained log.
+  Future<DebugLogShareOutcome> share({
+    Rect? origin,
+    bool latestOnly = false,
+  }) async {
+    var files = await collectDebugLogFiles(_storeDirectory);
+    if (latestOnly) {
+      final latest = latestDebugLogFile(files);
+      files = latest == null ? const [] : [latest];
+    }
     if (files.isEmpty) return DebugLogShareOutcome.noLogs;
     if (!_supported) return DebugLogShareOutcome.unsupported;
     final staged = await stageDebugLogFiles(files, await _stagingDirectory());

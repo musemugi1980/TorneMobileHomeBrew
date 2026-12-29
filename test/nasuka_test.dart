@@ -272,14 +272,27 @@ void main() {
       expect(find.text('ナスカの語尾'), findsNothing);
     });
 
-    testWidgets('the suffix setting appears once the assistant was summoned', (
+    testWidgets('the suffix setting appears while the assistant is summoned', (
       tester,
     ) async {
       final store = InMemoryKeyValueStore();
+      await store.write(HomeAssistantNotifier.storageKey, 'true');
       await store.write(HomeAssistantNotifier.seenKey, 'true');
       await pumpSection(tester, store);
       expect(find.text('取り込み元の機能'), findsOneWidget);
       expect(find.text('ナスカの語尾'), findsOneWidget);
+    });
+
+    testWidgets('the suffix setting hides again after dismissal', (
+      tester,
+    ) async {
+      final store = InMemoryKeyValueStore();
+      await store.write(HomeAssistantNotifier.seenKey, 'true');
+      await store.write(NasukaSpeechSuffixNotifier.storageKey, 'だワン');
+      await pumpSection(tester, store);
+      expect(find.text('取り込み元の機能'), findsOneWidget);
+      expect(find.text('ナスカの語尾'), findsNothing);
+      expect(await store.read(NasukaSpeechSuffixNotifier.storageKey), 'だワン');
     });
 
     testWidgets('the credits tile opens the credits screen', (tester) async {

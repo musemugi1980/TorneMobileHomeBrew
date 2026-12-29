@@ -302,13 +302,24 @@ const Map<String, int> _nicoNamedColors = {
 /// colour directives) into the overlay's terms. Anything
 /// unrecognised is ignored, so an odd command degrades to a
 /// plain flowing white comment.
-({JikkyoCommentPosition position, JikkyoCommentSize size, int colorValue})
+({
+  JikkyoCommentPosition position,
+  JikkyoCommentSize size,
+  int colorValue,
+  bool hasPosterColor,
+})
 parseJikkyoMailCommand(String? mail) {
   var pos = JikkyoCommentPosition.naka;
   var size = JikkyoCommentSize.medium;
   var color = 0xFFFFFFFF;
+  var hasPosterColor = false;
   if (mail == null || mail.trim().isEmpty) {
-    return (position: pos, size: size, colorValue: color);
+    return (
+      position: pos,
+      size: size,
+      colorValue: color,
+      hasPosterColor: hasPosterColor,
+    );
   }
   for (final rawToken in mail.trim().split(RegExp(r'\s+'))) {
     final token = rawToken.toLowerCase();
@@ -329,15 +340,22 @@ parseJikkyoMailCommand(String? mail) {
         final named = _nicoNamedColors[token];
         if (named != null) {
           color = named;
+          hasPosterColor = true;
         } else if (token.startsWith('#') && token.length == 7) {
           final parsed = int.tryParse(token.substring(1), radix: 16);
           if (parsed != null) {
             color = 0xFF000000 | parsed;
+            hasPosterColor = true;
           }
         }
     }
   }
-  return (position: pos, size: size, colorValue: color);
+  return (
+    position: pos,
+    size: size,
+    colorValue: color,
+    hasPosterColor: hasPosterColor,
+  );
 }
 
 int? _parseFlexInt(Object? raw) {
@@ -365,7 +383,8 @@ class JikkyoComment {
     this.colorValue = 0xFFFFFFFF,
     this.position = JikkyoCommentPosition.naka,
     this.size = JikkyoCommentSize.medium,
-  });
+    bool? hasPosterColor,
+  }) : hasPosterColor = hasPosterColor ?? colorValue != 0xFFFFFFFF;
 
   /// The comment number within its thread, when the source
   /// carries one.
@@ -373,6 +392,11 @@ class JikkyoComment {
   final int timestampMs;
   final String text;
   final int colorValue;
+
+  /// Whether the poster explicitly named a colour. A plain
+  /// comment also carries white in [colorValue], so the base
+  /// colour setting needs this to tell the two apart.
+  final bool hasPosterColor;
   final JikkyoCommentPosition position;
   final JikkyoCommentSize size;
 
@@ -400,6 +424,7 @@ class JikkyoComment {
       timestampMs: timestampMs,
       text: cleaned,
       colorValue: mail.colorValue,
+      hasPosterColor: mail.hasPosterColor,
       position: mail.position,
       size: mail.size,
     );
@@ -517,6 +542,60 @@ enum JikkyoSpeedPreset {
 
 const List<int> jikkyoOpacityOptions = [30, 50, 70, 80, 90, 100];
 const List<int> jikkyoMaxConcurrentOptions = [20, 40, 60];
+
+/// Bounds of the detailed display settings (adopted from tak's
+/// torne mobile HB KAI). The defaults sit inside them at the
+/// values that reproduce the historical rendering exactly, so
+/// a viewer who never opens the detailed controls sees no
+/// change.
+const int jikkyoFontSizePercentMin = 50;
+const int jikkyoFontSizePercentMax = 200;
+const int jikkyoSpeedPercentMin = 50;
+const int jikkyoSpeedPercentMax = 200;
+const int jikkyoMaxConcurrentMin = 10;
+const int jikkyoMaxConcurrentMax = 100;
+const int jikkyoMaxPerSecondMax = 30;
+
+/// [JikkyoSettings.outlineWidthTenths] value meaning "derive
+/// the outline width from the font size", as before.
+const int jikkyoOutlineWidthAuto = -1;
+const int jikkyoOutlineWidthTenthsMax = 100;
+
+/// The colour choices offered for the base text colour and
+/// the outline colour.
+const List<({String label, int value})> jikkyoColorPalette = [
+  (label: '白', value: 0xFFFFFFFF),
+  (label: '黒', value: 0xFF000000),
+  (label: '赤', value: 0xFFFF0000),
+  (label: '黄', value: 0xFFFFFF00),
+  (label: '緑', value: 0xFF00FF00),
+  (label: '青', value: 0xFF0000FF),
+  (label: '水色', value: 0xFF00FFFF),
+  (label: 'ピンク', value: 0xFFFF80B0),
+];
+
+/// Admits at most [JikkyoSettings.maxPerSecond] comments in
+/// any rolling second; excess arrivals are dropped, never
+/// queued, so a burst cannot replay late. A limit of 0 (the
+/// default) admits everything, as before.
+class JikkyoPerSecondLimiter {
+  final List<int> _admittedAtMs = [];
+
+  void clear() => _admittedAtMs.clear();
+
+  bool admit(JikkyoSettings settings, int nowMs) {
+    final limit = settings.maxPerSecond;
+    if (limit <= 0) {
+      clear();
+      return true;
+    }
+    _admittedAtMs.removeWhere((t) => t > nowMs || nowMs - t >= 1000);
+    if (_admittedAtMs.length >= limit) return false;
+    _admittedAtMs.add(nowMs);
+    return true;
+  }
+}
+
 const List<int> jikkyoLiveDelayOptions = [0, 3, 5, 8, 10, 12, 15];
 
 /// The bounds of the manual sync offset (seconds either way):
@@ -545,6 +624,14 @@ class JikkyoSettings {
     this.manualOffsetSeconds = 0,
     this.forceWhiteText = false,
     this.hideFixedComments = false,
+    this.fontSizePercent = 100,
+    this.speedPercent = 100,
+    this.baseColorValue = 0xFFFFFFFF,
+    this.outlineColorValue = 0xFF000000,
+    this.outlineWidthTenths = jikkyoOutlineWidthAuto,
+    this.maxPerSecond = 0,
+    this.usePosterSize = true,
+    this.usePosterPosition = true,
     this.ngWords = const [],
     this.channelOverrides = const {},
     this.channelOverrideLabels = const {},
@@ -580,6 +667,85 @@ class JikkyoSettings {
   /// Drop fixed (ue / shita) comments.
   final bool hideFixedComments;
 
+  /// Fine adjustment of the comment size, as a percentage of
+  /// the [textSize] preset (100 = the preset as-is).
+  final int fontSizePercent;
+
+  /// Fine adjustment of the scroll speed, as a percentage of
+  /// the [speed] preset (100 = the preset as-is; higher is
+  /// faster).
+  final int speedPercent;
+
+  /// Colour of comments whose poster named none — and of
+  /// every comment while [forceWhiteText] drops the poster
+  /// colours. White by default, as before.
+  final int baseColorValue;
+
+  /// Colour of the text outline. Black by default, as before.
+  final int outlineColorValue;
+
+  /// Outline width in tenths of a logical pixel, or
+  /// [jikkyoOutlineWidthAuto] to derive it from the font size
+  /// (the historical rendering).
+  final int outlineWidthTenths;
+
+  /// Cap on comments admitted per second; 0 is unlimited.
+  final int maxPerSecond;
+
+  /// Honour the poster's size command (big / small).
+  final bool usePosterSize;
+
+  /// Honour the poster's position command (ue / shita);
+  /// off makes every comment flow.
+  final bool usePosterPosition;
+
+  /// How long a flowing comment takes to cross the screen,
+  /// preset and fine adjustment composed.
+  double get scrollDurationSeconds =>
+      speed.durationSeconds * 100 / speedPercent;
+
+  /// The colour [comment] renders in under these settings.
+  int effectiveColorValue(JikkyoComment comment) =>
+      (forceWhiteText || !comment.hasPosterColor)
+      ? baseColorValue
+      : comment.colorValue;
+
+  /// The size [comment] renders at under these settings.
+  JikkyoCommentSize effectiveSize(JikkyoComment comment) =>
+      usePosterSize ? comment.size : JikkyoCommentSize.medium;
+
+  /// The position [comment] renders at under these settings.
+  JikkyoCommentPosition effectivePosition(JikkyoComment comment) =>
+      usePosterPosition ? comment.position : JikkyoCommentPosition.naka;
+
+  /// The outline stroke width for a comment rendered at
+  /// [fontSize]: the viewer's fixed width, or the historical
+  /// font-derived one while automatic.
+  double outlineStrokeWidth(double fontSize) =>
+      outlineWidthTenths == jikkyoOutlineWidthAuto
+      ? (fontSize * 0.14).clamp(1.8, 6.8).toDouble()
+      : outlineWidthTenths.clamp(0, jikkyoOutlineWidthTenthsMax) / 10.0;
+
+  /// These settings with every display choice back at its
+  /// default, keeping the timing corrections, the NG words,
+  /// the fixed-comment switch and the channel mappings.
+  JikkyoSettings resetDisplay() => copyWith(
+    opacityPercent: defaults.opacityPercent,
+    textSize: defaults.textSize,
+    speed: defaults.speed,
+    maxConcurrentComments: defaults.maxConcurrentComments,
+    avoidSubtitleArea: defaults.avoidSubtitleArea,
+    forceWhiteText: defaults.forceWhiteText,
+    fontSizePercent: defaults.fontSizePercent,
+    speedPercent: defaults.speedPercent,
+    baseColorValue: defaults.baseColorValue,
+    outlineColorValue: defaults.outlineColorValue,
+    outlineWidthTenths: defaults.outlineWidthTenths,
+    maxPerSecond: defaults.maxPerSecond,
+    usePosterSize: defaults.usePosterSize,
+    usePosterPosition: defaults.usePosterPosition,
+  );
+
   /// Words whose comments are never shown.
   final List<String> ngWords;
 
@@ -598,8 +764,10 @@ class JikkyoSettings {
       forceWhiteText || hideFixedComments || ngWords.isNotEmpty;
 
   String get summaryLabel {
+    final sizeNote = fontSizePercent != 100 ? '$fontSizePercent%' : '';
+    final speedNote = speedPercent != 100 ? '$speedPercent%' : '';
     final base =
-        '文字${textSize.label}・透過$opacityPercent%・速度${speed.label}・遅延+$liveDelaySeconds秒';
+        '文字${textSize.label}$sizeNote・透過$opacityPercent%・速度${speed.label}$speedNote・遅延+$liveDelaySeconds秒';
     final offset = manualOffsetSeconds != 0
         ? '・オフセット${manualOffsetSeconds > 0 ? '+' : ''}$manualOffsetSeconds秒'
         : '';
@@ -628,7 +796,8 @@ class JikkyoSettings {
   /// white-text choice is a rendering matter and is not
   /// tested here).
   bool matchesFilter(JikkyoComment comment) {
-    if (hideFixedComments && comment.position != JikkyoCommentPosition.naka) {
+    if (hideFixedComments &&
+        effectivePosition(comment) != JikkyoCommentPosition.naka) {
       return false;
     }
     if (ngWords.isNotEmpty) {
@@ -653,6 +822,14 @@ class JikkyoSettings {
     int? manualOffsetSeconds,
     bool? forceWhiteText,
     bool? hideFixedComments,
+    int? fontSizePercent,
+    int? speedPercent,
+    int? baseColorValue,
+    int? outlineColorValue,
+    int? outlineWidthTenths,
+    int? maxPerSecond,
+    bool? usePosterSize,
+    bool? usePosterPosition,
     List<String>? ngWords,
     Map<String, String>? channelOverrides,
     Map<String, String>? channelOverrideLabels,
@@ -668,6 +845,14 @@ class JikkyoSettings {
       manualOffsetSeconds: manualOffsetSeconds ?? this.manualOffsetSeconds,
       forceWhiteText: forceWhiteText ?? this.forceWhiteText,
       hideFixedComments: hideFixedComments ?? this.hideFixedComments,
+      fontSizePercent: fontSizePercent ?? this.fontSizePercent,
+      speedPercent: speedPercent ?? this.speedPercent,
+      baseColorValue: baseColorValue ?? this.baseColorValue,
+      outlineColorValue: outlineColorValue ?? this.outlineColorValue,
+      outlineWidthTenths: outlineWidthTenths ?? this.outlineWidthTenths,
+      maxPerSecond: maxPerSecond ?? this.maxPerSecond,
+      usePosterSize: usePosterSize ?? this.usePosterSize,
+      usePosterPosition: usePosterPosition ?? this.usePosterPosition,
       ngWords: ngWords ?? this.ngWords,
       channelOverrides: channelOverrides ?? this.channelOverrides,
       channelOverrideLabels:
@@ -742,6 +927,14 @@ class JikkyoSettings {
     'manualOffsetSeconds': manualOffsetSeconds,
     'forceWhiteText': forceWhiteText,
     'hideFixedComments': hideFixedComments,
+    'fontSizePercent': fontSizePercent,
+    'speedPercent': speedPercent,
+    'baseColorValue': baseColorValue,
+    'outlineColorValue': outlineColorValue,
+    'outlineWidthTenths': outlineWidthTenths,
+    'maxPerSecond': maxPerSecond,
+    'usePosterSize': usePosterSize,
+    'usePosterPosition': usePosterPosition,
     'ngWords': ngWords,
     'channelOverrides': channelOverrides,
     'channelOverrideLabels': channelOverrideLabels,
@@ -764,6 +957,19 @@ class JikkyoSettings {
       final avoidSub = decoded['avoidSubtitleArea'];
       final forceWhite = decoded['forceWhiteText'];
       final hideFixed = decoded['hideFixedComments'];
+      final fontSizePercent = _parseFlexInt(decoded['fontSizePercent']);
+      final speedPercent = _parseFlexInt(decoded['speedPercent']);
+      final baseColor = _parseFlexInt(decoded['baseColorValue']);
+      final outlineColor = _parseFlexInt(decoded['outlineColorValue']);
+      final outlineWidth = _parseFlexInt(decoded['outlineWidthTenths']);
+      final maxPerSecond = _parseFlexInt(decoded['maxPerSecond']);
+      final usePosterSize = decoded['usePosterSize'];
+      final usePosterPosition = decoded['usePosterPosition'];
+
+      int bounded(int? value, int min, int max, int fallback) =>
+          (value != null && value >= min && value <= max) ? value : fallback;
+      int argb(int? value, int fallback) =>
+          value == null ? fallback : 0xFF000000 | (value & 0x00FFFFFF);
 
       final rawNgWords = decoded['ngWords'];
       final ngWords = <String>[];
@@ -803,10 +1009,7 @@ class JikkyoSettings {
       }
 
       return JikkyoSettings(
-        opacityPercent:
-            (opacity != null && jikkyoOpacityOptions.contains(opacity))
-            ? opacity
-            : defaults.opacityPercent,
+        opacityPercent: bounded(opacity, 0, 100, defaults.opacityPercent),
         textSize: JikkyoTextSizePreset.values.firstWhere(
           (e) => e.name == sizeName,
           orElse: () => defaults.textSize,
@@ -815,10 +1018,12 @@ class JikkyoSettings {
           (e) => e.name == speedName,
           orElse: () => defaults.speed,
         ),
-        maxConcurrentComments:
-            (maxConc != null && jikkyoMaxConcurrentOptions.contains(maxConc))
-            ? maxConc
-            : defaults.maxConcurrentComments,
+        maxConcurrentComments: bounded(
+          maxConc,
+          jikkyoMaxConcurrentMin,
+          jikkyoMaxConcurrentMax,
+          defaults.maxConcurrentComments,
+        ),
         avoidSubtitleArea: avoidSub is bool
             ? avoidSub
             : defaults.avoidSubtitleArea,
@@ -835,6 +1040,38 @@ class JikkyoSettings {
         hideFixedComments: hideFixed is bool
             ? hideFixed
             : defaults.hideFixedComments,
+        fontSizePercent: bounded(
+          fontSizePercent,
+          jikkyoFontSizePercentMin,
+          jikkyoFontSizePercentMax,
+          defaults.fontSizePercent,
+        ),
+        speedPercent: bounded(
+          speedPercent,
+          jikkyoSpeedPercentMin,
+          jikkyoSpeedPercentMax,
+          defaults.speedPercent,
+        ),
+        baseColorValue: argb(baseColor, defaults.baseColorValue),
+        outlineColorValue: argb(outlineColor, defaults.outlineColorValue),
+        outlineWidthTenths: bounded(
+          outlineWidth,
+          jikkyoOutlineWidthAuto,
+          jikkyoOutlineWidthTenthsMax,
+          defaults.outlineWidthTenths,
+        ),
+        maxPerSecond: bounded(
+          maxPerSecond,
+          0,
+          jikkyoMaxPerSecondMax,
+          defaults.maxPerSecond,
+        ),
+        usePosterSize: usePosterSize is bool
+            ? usePosterSize
+            : defaults.usePosterSize,
+        usePosterPosition: usePosterPosition is bool
+            ? usePosterPosition
+            : defaults.usePosterPosition,
         ngWords: List.unmodifiable(ngWords),
         channelOverrides: Map.unmodifiable(overrides),
         channelOverrideLabels: Map.unmodifiable(labels),
@@ -875,6 +1112,14 @@ class JikkyoSettings {
             other.manualOffsetSeconds == manualOffsetSeconds &&
             other.forceWhiteText == forceWhiteText &&
             other.hideFixedComments == hideFixedComments &&
+            other.fontSizePercent == fontSizePercent &&
+            other.speedPercent == speedPercent &&
+            other.baseColorValue == baseColorValue &&
+            other.outlineColorValue == outlineColorValue &&
+            other.outlineWidthTenths == outlineWidthTenths &&
+            other.maxPerSecond == maxPerSecond &&
+            other.usePosterSize == usePosterSize &&
+            other.usePosterPosition == usePosterPosition &&
             _listEquals(other.ngWords, ngWords) &&
             _mapEquals(other.channelOverrides, channelOverrides) &&
             _mapEquals(other.channelOverrideLabels, channelOverrideLabels));
@@ -891,6 +1136,14 @@ class JikkyoSettings {
     manualOffsetSeconds,
     forceWhiteText,
     hideFixedComments,
+    fontSizePercent,
+    speedPercent,
+    baseColorValue,
+    outlineColorValue,
+    outlineWidthTenths,
+    maxPerSecond,
+    usePosterSize,
+    usePosterPosition,
     Object.hashAll(ngWords),
     Object.hashAllUnordered(
       channelOverrides.entries.map((e) => '${e.key}=${e.value}'),

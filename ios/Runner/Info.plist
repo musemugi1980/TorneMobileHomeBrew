@@ -57,6 +57,10 @@
 	<string>????</string>
 	<key>CFBundleVersion</key>
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>tailscale</string>
+	</array>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>nasne を LAN 内で発見し、操作するためにローカルネットワークへのアクセスが必要です。</string>
 	<key>LSRequiresIPhoneOS</key>

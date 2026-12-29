@@ -59,6 +59,54 @@ final registrationsProvider =
       RegistrationsNotifier.new,
     );
 
+/// Viewer-chosen display names for registered devices,
+/// keyed by [nasneDisplayNameKey] and persisted in their own
+/// key-value entry, apart from the registration records: a
+/// corrupt names value degrades to "no custom names" and can
+/// never erase a registration. The restore is guarded like
+/// the other settings notifiers: a name set before the
+/// stored value lands is never overwritten by it.
+class NasneDisplayNamesNotifier extends Notifier<Map<String, String>> {
+  static const _key = 'nasne_display_names';
+  bool _dirty = false;
+
+  @override
+  Map<String, String> build() {
+    _dirty = false;
+    final store = ref.watch(keyValueStoreProvider);
+    Future.microtask(() async {
+      final raw = await store.read(_key);
+      if (!ref.mounted || _dirty) return;
+      final restored = parseNasneDisplayNames(raw);
+      if (restored.isNotEmpty) state = restored;
+    });
+    return const {};
+  }
+
+  /// Sets (or, with an empty [name], clears) the display
+  /// name for [reg] and persists the whole map.
+  Future<void> setName(RegisteredNasne reg, String name) async {
+    final key = nasneDisplayNameKey(reg);
+    final normalized = normalizeNasneDisplayName(name);
+    final next = Map<String, String>.from(state);
+    if (normalized.isEmpty) {
+      next.remove(key);
+    } else {
+      next[key] = normalized;
+    }
+    _dirty = true;
+    state = Map.unmodifiable(next);
+    await ref
+        .read(keyValueStoreProvider)
+        .write(_key, encodeNasneDisplayNames(next));
+  }
+}
+
+final nasneDisplayNamesProvider =
+    NotifierProvider<NasneDisplayNamesNotifier, Map<String, String>>(
+      NasneDisplayNamesNotifier.new,
+    );
+
 /// Host of the device the user explicitly selected; null means
 /// "the first registered device" (the v1 UI is single-device,
 /// plan 9 item 5c). The selection is persisted in the key-value

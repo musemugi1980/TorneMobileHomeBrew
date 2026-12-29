@@ -37,6 +37,45 @@ enum DiagCategory {
 
   /// UI-level events (e.g. a playback failure shown to the user).
   ui,
+
+  /// Antenna signal measurement sessions.
+  antenna,
+
+  /// Tailscale app launch attempts.
+  tailscale,
+
+  /// All-channel mini guide loading in the live player.
+  miniGuide,
+
+  /// Deinterlace mode application and the filter state mpv
+  /// settled on (plan 187).
+  deinterlace,
+
+  /// Programme guide parsing on the worker isolate: the
+  /// version-table walk and the inflate + EIT parse stages
+  /// (plan 189.2).
+  epgParse,
+
+  /// Continuous (seamless, midnight-crossing) programme
+  /// guide scrolling: axis range, tab jumps and visible-day
+  /// tracking (plan 189.3).
+  epgContinuous,
+
+  /// Continuous playback of a multi-selected set of recorded
+  /// titles: queue building, title advances and the playback
+  /// rate carried across them (plan 190).
+  continuousPlay,
+
+  /// Reservation creation with a selectable target device and
+  /// the per-device recording-destination memory: target
+  /// switches, remembered-destination restores, fallbacks and
+  /// creation outcomes (plan 191).
+  reservation,
+
+  /// Auto-record (おまかせ録画) rule checks: matches, creations,
+  /// duplicate skips, cap stops, failures and rule saves
+  /// (plan 192).
+  autoRecord,
 }
 
 /// A category-filtered diagnostics sink handle.

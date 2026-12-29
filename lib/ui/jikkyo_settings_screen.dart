@@ -54,6 +54,11 @@ class JikkyoSettingsScreen extends ConsumerStatefulWidget {
 class _JikkyoSettingsScreenState extends ConsumerState<JikkyoSettingsScreen> {
   final TextEditingController _ngWordController = TextEditingController();
 
+  /// The not-yet-committed slider position, previewed in the
+  /// overlay above and written only when the drag ends, so a
+  /// drag does not rewrite the settings file per tick.
+  JikkyoSettings? _draft;
+
   @override
   void dispose() {
     _ngWordController.dispose();
@@ -67,9 +72,92 @@ class _JikkyoSettingsScreenState extends ConsumerState<JikkyoSettingsScreen> {
     _ngWordController.clear();
   }
 
+  Widget _sliderRow({
+    required String label,
+    required int value,
+    required int min,
+    required int max,
+    required int step,
+    required String valueLabel,
+    required JikkyoSettings Function(JikkyoSettings base, int value) apply,
+    required Future<void> Function(int value) commit,
+    bool enabled = true,
+  }) {
+    final settings = ref.read(jikkyoSettingsProvider);
+    return Row(
+      children: [
+        SizedBox(width: 132, child: Text(label)),
+        Expanded(
+          child: Slider(
+            value: value.clamp(min, max).toDouble(),
+            min: min.toDouble(),
+            max: max.toDouble(),
+            divisions: (max - min) ~/ step,
+            label: valueLabel,
+            onChanged: enabled
+                ? (v) => setState(
+                    () => _draft = apply(_draft ?? settings, v.round()),
+                  )
+                : null,
+            onChangeEnd: enabled
+                ? (v) async {
+                    await commit(v.round());
+                    if (mounted) setState(() => _draft = null);
+                  }
+                : null,
+          ),
+        ),
+        SizedBox(width: 72, child: Text(valueLabel, textAlign: TextAlign.end)),
+      ],
+    );
+  }
+
+  Widget _colorRow({
+    required String label,
+    required int value,
+    required ValueChanged<int> onSelected,
+  }) {
+    return Row(
+      children: [
+        SizedBox(width: 132, child: Text(label)),
+        Expanded(
+          child: Wrap(
+            spacing: 4,
+            children: [
+              for (final color in jikkyoColorPalette)
+                IconButton(
+                  tooltip: '$label ${color.label}',
+                  onPressed: () => onSelected(color.value),
+                  icon: Container(
+                    width: 24,
+                    height: 24,
+                    decoration: BoxDecoration(
+                      color: Color(color.value),
+                      border: Border.all(color: Colors.grey),
+                      shape: BoxShape.circle,
+                    ),
+                    child: value == color.value
+                        ? Icon(
+                            Icons.check,
+                            size: 16,
+                            color: Color(color.value).computeLuminance() > 0.4
+                                ? Colors.black
+                                : Colors.white,
+                          )
+                        : null,
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final settings = ref.watch(jikkyoSettingsProvider);
+    final storedSettings = ref.watch(jikkyoSettingsProvider);
+    final settings = _draft ?? storedSettings;
     final notifier = ref.read(jikkyoSettingsProvider.notifier);
     final enabled = ref.watch(jikkyoEnabledProvider);
     final theme = Theme.of(context);
@@ -196,20 +284,15 @@ class _JikkyoSettingsScreenState extends ConsumerState<JikkyoSettingsScreen> {
                 ),
                 const Divider(height: 16),
                 _SectionHeader(title: '文字の濃さ (不透明度)', theme: theme),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    for (final opacity in jikkyoOpacityOptions)
-                      ChoiceChip(
-                        label: Text('$opacity%'),
-                        selected: settings.opacityPercent == opacity,
-                        onSelected: (selected) {
-                          if (selected) notifier.setOpacity(opacity);
-                        },
-                      ),
-                  ],
+                _sliderRow(
+                  label: '不透明度',
+                  value: settings.opacityPercent,
+                  min: 0,
+                  max: 100,
+                  step: 5,
+                  valueLabel: '${settings.opacityPercent}%',
+                  apply: (base, v) => base.copyWith(opacityPercent: v),
+                  commit: notifier.setOpacity,
                 ),
                 const SizedBox(height: 20),
                 _SectionHeader(title: '文字サイズ', theme: theme),
@@ -222,7 +305,17 @@ class _JikkyoSettingsScreenState extends ConsumerState<JikkyoSettingsScreen> {
                   selected: {settings.textSize},
                   onSelectionChanged: (sel) => notifier.setTextSize(sel.first),
                 ),
-                const SizedBox(height: 20),
+                _sliderRow(
+                  label: 'サイズ微調整',
+                  value: settings.fontSizePercent,
+                  min: jikkyoFontSizePercentMin,
+                  max: jikkyoFontSizePercentMax,
+                  step: 5,
+                  valueLabel: '${settings.fontSizePercent}%',
+                  apply: (base, v) => base.copyWith(fontSizePercent: v),
+                  commit: notifier.setFontSizePercent,
+                ),
+                const SizedBox(height: 12),
                 _SectionHeader(title: '流れる速度', theme: theme),
                 const SizedBox(height: 8),
                 SegmentedButton<JikkyoSpeedPreset>(
@@ -233,17 +326,110 @@ class _JikkyoSettingsScreenState extends ConsumerState<JikkyoSettingsScreen> {
                   selected: {settings.speed},
                   onSelectionChanged: (sel) => notifier.setSpeed(sel.first),
                 ),
-                const SizedBox(height: 20),
-                _SectionHeader(title: '画面内の同時表示上限', theme: theme),
+                _sliderRow(
+                  label: '速度微調整',
+                  value: settings.speedPercent,
+                  min: jikkyoSpeedPercentMin,
+                  max: jikkyoSpeedPercentMax,
+                  step: 5,
+                  valueLabel: '${settings.speedPercent}%',
+                  apply: (base, v) => base.copyWith(speedPercent: v),
+                  commit: notifier.setSpeedPercent,
+                ),
+                const SizedBox(height: 12),
+                _SectionHeader(title: '表示数', theme: theme),
+                _sliderRow(
+                  label: '同時表示上限',
+                  value: settings.maxConcurrentComments,
+                  min: jikkyoMaxConcurrentMin,
+                  max: jikkyoMaxConcurrentMax,
+                  step: 10,
+                  valueLabel: '${settings.maxConcurrentComments}件',
+                  apply: (base, v) => base.copyWith(maxConcurrentComments: v),
+                  commit: notifier.setMaxConcurrent,
+                ),
+                _sliderRow(
+                  label: '秒間表示上限',
+                  value: settings.maxPerSecond,
+                  min: 0,
+                  max: jikkyoMaxPerSecondMax,
+                  step: 1,
+                  valueLabel: settings.maxPerSecond == 0
+                      ? '制限なし'
+                      : '${settings.maxPerSecond}件/秒',
+                  apply: (base, v) => base.copyWith(maxPerSecond: v),
+                  commit: notifier.setMaxPerSecond,
+                ),
+                const SizedBox(height: 12),
+                _SectionHeader(title: '色と縁取り', theme: theme),
+                const SizedBox(height: 4),
+                _colorRow(
+                  label: '基本文字色',
+                  value: settings.baseColorValue,
+                  onSelected: notifier.setBaseColorValue,
+                ),
+                _colorRow(
+                  label: '縁取り色',
+                  value: settings.outlineColorValue,
+                  onSelected: notifier.setOutlineColorValue,
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('縁取りの太さを自動にする'),
+                  subtitle: const Text('文字サイズに合わせて縁取りの太さを決めます'),
+                  value: settings.outlineWidthTenths == jikkyoOutlineWidthAuto,
+                  onChanged: (auto) => notifier.setOutlineWidthTenths(
+                    auto ? jikkyoOutlineWidthAuto : 20,
+                  ),
+                ),
+                _sliderRow(
+                  label: '縁取りの太さ',
+                  value: settings.outlineWidthTenths == jikkyoOutlineWidthAuto
+                      ? 20
+                      : settings.outlineWidthTenths,
+                  min: 0,
+                  max: jikkyoOutlineWidthTenthsMax,
+                  step: 5,
+                  valueLabel:
+                      '${((settings.outlineWidthTenths == jikkyoOutlineWidthAuto ? 20 : settings.outlineWidthTenths) / 10).toStringAsFixed(1)}px',
+                  apply: (base, v) => base.copyWith(outlineWidthTenths: v),
+                  commit: notifier.setOutlineWidthTenths,
+                  enabled:
+                      settings.outlineWidthTenths != jikkyoOutlineWidthAuto,
+                ),
                 const SizedBox(height: 8),
-                SegmentedButton<int>(
-                  segments: [
-                    for (final count in jikkyoMaxConcurrentOptions)
-                      ButtonSegment(value: count, label: Text('$count件')),
-                  ],
-                  selected: {settings.maxConcurrentComments},
-                  onSelectionChanged: (sel) =>
-                      notifier.setMaxConcurrent(sel.first),
+                _SectionHeader(title: '投稿者の指定', theme: theme),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('投稿者指定の文字色'),
+                  subtitle: const Text('オフにすると、色指定のないコメントと同じ基本文字色で表示します'),
+                  value: !settings.forceWhiteText,
+                  onChanged: (enabled) => notifier.setForceWhiteText(!enabled),
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('投稿者指定の文字サイズ'),
+                  subtitle: const Text('大きい文字・小さい文字の指定を反映します'),
+                  value: settings.usePosterSize,
+                  onChanged: notifier.setUsePosterSize,
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('投稿者指定の表示位置'),
+                  subtitle: const Text('上・下に固定する指定を反映します。オフではすべて流れます'),
+                  value: settings.usePosterPosition,
+                  onChanged: notifier.setUsePosterPosition,
+                ),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton.icon(
+                    onPressed: () async {
+                      setState(() => _draft = null);
+                      await notifier.resetDisplay();
+                    },
+                    icon: const Icon(Icons.restart_alt),
+                    label: const Text('表示設定のみ初期化'),
+                  ),
                 ),
                 const SizedBox(height: 16),
                 SwitchListTile(
@@ -321,13 +507,6 @@ class _JikkyoSettingsScreenState extends ConsumerState<JikkyoSettingsScreen> {
                 const Divider(height: 24),
                 _SectionHeader(title: 'コメントフィルタ', theme: theme),
                 const SizedBox(height: 4),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('文字色を白に統一'),
-                  subtitle: const Text('色付きコメントの色指定を無視して、すべて白文字で表示します'),
-                  value: settings.forceWhiteText,
-                  onChanged: notifier.setForceWhiteText,
-                ),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
                   title: const Text('上下固定コメントを非表示'),

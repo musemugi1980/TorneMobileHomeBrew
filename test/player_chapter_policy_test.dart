@@ -200,4 +200,77 @@ void main() {
       expect(line.centerY, 450 - 24);
     });
   });
+
+  group('ChapterSeekCoalescer (KAI fork import)', () {
+    test('a burst of presses issues only the final target', () async {
+      final issued = <Duration>[];
+      final coalescer = ChapterSeekCoalescer(
+        issued.add,
+        delay: const Duration(milliseconds: 20),
+      );
+      coalescer.request(const Duration(seconds: 100));
+      // The pending target is the base for the next press,
+      // so a double press advances two chapters.
+      expect(coalescer.pendingTarget, const Duration(seconds: 100));
+      coalescer.request(const Duration(seconds: 250));
+      coalescer.request(const Duration(seconds: 400));
+      expect(issued, isEmpty);
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(issued, [const Duration(seconds: 400)]);
+      expect(coalescer.pendingTarget, isNull);
+    });
+
+    test('a single press issues after the coalescing delay', () async {
+      final issued = <Duration>[];
+      final coalescer = ChapterSeekCoalescer(
+        issued.add,
+        delay: const Duration(milliseconds: 20),
+      );
+      coalescer.request(const Duration(seconds: 100));
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(issued, [const Duration(seconds: 100)]);
+    });
+
+    test('cancel drops a waiting press', () async {
+      final issued = <Duration>[];
+      final coalescer = ChapterSeekCoalescer(
+        issued.add,
+        delay: const Duration(milliseconds: 20),
+      );
+      coalescer.request(const Duration(seconds: 100));
+      coalescer.cancel();
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(issued, isEmpty);
+      expect(coalescer.pendingTarget, isNull);
+    });
+  });
+
+  group('chapterReadAheadSeconds (KAI fork import)', () {
+    int readAhead(Duration position, {int normal = 10}) =>
+        chapterReadAheadSeconds(
+          chapters: chapters,
+          position: position,
+          normalSeconds: normal,
+        );
+
+    test('stretches to cover a next chapter within the cap', () {
+      // Next point 40 s ahead: past the normal 10 s, inside
+      // the 55 s cap.
+      expect(readAhead(const Duration(seconds: 60)), 55);
+      expect(readAhead(const Duration(seconds: 210)), 55);
+    });
+
+    test('keeps the normal value when the point is near or far', () {
+      // 5 s ahead: already inside the normal read-ahead.
+      expect(readAhead(const Duration(seconds: 95)), 10);
+      // 90 s ahead: past the cap, no stretch.
+      expect(readAhead(const Duration(seconds: 10)), 10);
+      // Past the last point: nothing to cover.
+      expect(readAhead(const Duration(seconds: 500)), 10);
+    });
+
+    test('a larger normal value is never shrunk', () {
+      expect(readAhead(const Duration(seconds: 60), normal: 120), 120);
+    });
+  });
 }

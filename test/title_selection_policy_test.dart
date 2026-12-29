@@ -45,6 +45,24 @@ void main() {
     });
   });
 
+  group('titleSelectionEligible', () {
+    test('plain and protected titles can be selected', () {
+      // Selection is shared with continuous playback
+      // (plan 190): protection guards deletion only, so a
+      // protected title joins the selection and the
+      // deletion flow excludes it at its own execution.
+      expect(titleSelectionEligible(_title('1')), isTrue);
+      expect(titleSelectionEligible(_title('2', protect: true)), isTrue);
+      expect(titleSelectionExclusionReason(_title('2', protect: true)), isNull);
+    });
+
+    test('a recording title cannot be selected, with its reason', () {
+      final title = _title('3', recording: true);
+      expect(titleSelectionEligible(title), isFalse);
+      expect(titleSelectionExclusionReason(title), '録画中のタイトルは選択できません');
+    });
+  });
+
   group('bulkDeleteTargetSummary', () {
     test('names every target when the list is short', () {
       final summary = bulkDeleteTargetSummary([_title('1'), _title('2')]);

@@ -131,34 +131,42 @@ class WebApiDeviceInfoService implements DeviceInfoService {
     return 0;
   }
 
-  @override
-  Future<void> startPhysicalInfo(Channel channel) async {
+  Map<String, String> _physicalInfoParams(Channel channel, String endpoint) {
     final key = physicalChannelKey(channel);
     if (key == null) {
       throw NasneError.validation(
-        'webapi:/status/channelPhysicalInfoGetStart',
+        'webapi:$endpoint',
         'channel has no physical address',
       );
     }
+    return {
+      'broadcastingType': '${channel.broadcastingType}',
+      if (channel.broadcastingType == 2) 'freqChannelNo': key else 'tp': key,
+    };
+  }
+
+  @override
+  Future<void> startPhysicalInfo(Channel channel) async {
     await _transport.postJson(
       WebApiEndpoints.channelPhysicalInfoGetStart,
-      form: {
-        'broadcastingType': '${channel.broadcastingType}',
-        if (channel.broadcastingType == 2) 'freqChannelNo': key else 'tp': key,
-      },
+      form: _physicalInfoParams(channel, '/status/channelPhysicalInfoGetStart'),
     );
   }
 
   @override
-  Future<AntennaSignalSample> getPhysicalInfo() async {
+  Future<AntennaSignalSample> getPhysicalInfo(Channel channel) async {
     final json = await _transport.getJson(
       WebApiEndpoints.channelPhysicalInfoGet,
+      params: _physicalInfoParams(channel, '/status/channelPhysicalInfoGet'),
     );
     return AntennaSignalSample.fromJson(json);
   }
 
   @override
-  Future<void> stopPhysicalInfo() async {
-    await _transport.postJson(WebApiEndpoints.channelPhysicalInfoGetStop);
+  Future<void> stopPhysicalInfo(Channel channel) async {
+    await _transport.postJson(
+      WebApiEndpoints.channelPhysicalInfoGetStop,
+      form: _physicalInfoParams(channel, '/status/channelPhysicalInfoGetStop'),
+    );
   }
 }

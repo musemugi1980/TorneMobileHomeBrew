@@ -345,14 +345,139 @@ void main() {
       expect(JikkyoSettings.fromJsonString('garbage'), JikkyoSettings.defaults);
     });
 
-    test('an out-of-set value falls back; the offset clamps', () {
+    test('an out-of-range value falls back; the offset clamps', () {
       final restored = JikkyoSettings.fromJsonString(
-        '{"opacityPercent": 33, "manualOffsetSeconds": 999}',
+        '{"opacityPercent": 101, "manualOffsetSeconds": 999}',
       );
       expect(restored.opacityPercent, JikkyoSettings.defaults.opacityPercent);
+      // The detailed opacity slider admits any percentage.
+      expect(
+        JikkyoSettings.fromJsonString('{"opacityPercent": 33}').opacityPercent,
+        33,
+      );
       expect(restored.manualOffsetSeconds, 120);
       expect(clampJikkyoManualOffset(-500), -120);
       expect(clampJikkyoManualOffset(30), 30);
+    });
+
+    test('detailed display settings round-trip and validate', () {
+      const original = JikkyoSettings(
+        fontSizePercent: 135,
+        speedPercent: 80,
+        baseColorValue: 0xFF00FFFF,
+        outlineColorValue: 0xFFFF0000,
+        outlineWidthTenths: 35,
+        maxPerSecond: 3,
+        usePosterSize: false,
+        usePosterPosition: false,
+        maxConcurrentComments: 75,
+      );
+      expect(JikkyoSettings.fromJsonString(original.toJsonString()), original);
+      final restored = JikkyoSettings.fromJsonString(
+        '{"fontSizePercent": 999, "speedPercent": 1,'
+        ' "outlineWidthTenths": 999, "maxPerSecond": 99,'
+        ' "maxConcurrentComments": 3}',
+      );
+      expect(restored.fontSizePercent, 100);
+      expect(restored.speedPercent, 100);
+      expect(restored.outlineWidthTenths, jikkyoOutlineWidthAuto);
+      expect(restored.maxPerSecond, 0);
+      expect(restored.maxConcurrentComments, 40);
+      // A payload from before the detailed settings restores
+      // to the historical rendering.
+      final legacy = JikkyoSettings.fromJsonString('{"opacityPercent": 80}');
+      expect(legacy.fontSizePercent, 100);
+      expect(legacy.baseColorValue, 0xFFFFFFFF);
+      expect(legacy.outlineColorValue, 0xFF000000);
+      expect(legacy.maxPerSecond, 0);
+      expect(legacy.usePosterSize, isTrue);
+      expect(legacy.usePosterPosition, isTrue);
+    });
+
+    test('resetDisplay keeps timing, NG words and mappings', () {
+      const changed = JikkyoSettings(
+        opacityPercent: 30,
+        fontSizePercent: 150,
+        baseColorValue: 0xFFFF0000,
+        maxPerSecond: 2,
+        liveDelaySeconds: 10,
+        manualOffsetSeconds: 7,
+        hideFixedComments: true,
+        ngWords: ['宣伝'],
+        channelOverrides: {'sid:1': 'jk1'},
+      );
+      final reset = changed.resetDisplay();
+      expect(reset.opacityPercent, JikkyoSettings.defaults.opacityPercent);
+      expect(reset.fontSizePercent, 100);
+      expect(reset.baseColorValue, 0xFFFFFFFF);
+      expect(reset.maxPerSecond, 0);
+      expect(reset.liveDelaySeconds, 10);
+      expect(reset.manualOffsetSeconds, 7);
+      expect(reset.hideFixedComments, isTrue);
+      expect(reset.ngWords, ['宣伝']);
+      expect(reset.channelOverrides, {'sid:1': 'jk1'});
+    });
+
+    test('poster attributes resolve under the detailed settings', () {
+      const plain = JikkyoComment(timestampMs: 0, text: 'plain');
+      const poster = JikkyoComment(
+        timestampMs: 0,
+        text: 'poster',
+        colorValue: 0xFFFF0000,
+        position: JikkyoCommentPosition.ue,
+        size: JikkyoCommentSize.big,
+      );
+      const settings = JikkyoSettings(baseColorValue: 0xFF00FFFF);
+      expect(settings.effectiveColorValue(plain), 0xFF00FFFF);
+      expect(settings.effectiveColorValue(poster), 0xFFFF0000);
+      expect(
+        settings.copyWith(forceWhiteText: true).effectiveColorValue(poster),
+        0xFF00FFFF,
+      );
+      final noPoster = settings.copyWith(
+        usePosterSize: false,
+        usePosterPosition: false,
+      );
+      expect(noPoster.effectiveSize(poster), JikkyoCommentSize.medium);
+      expect(noPoster.effectivePosition(poster), JikkyoCommentPosition.naka);
+      expect(settings.effectiveSize(poster), JikkyoCommentSize.big);
+      // An explicit white poster colour is still a poster colour.
+      final white = JikkyoComment.fromChatJson(
+        _chat(content: 'white', mail: 'white'),
+      )!;
+      expect(white.hasPosterColor, isTrue);
+      expect(settings.effectiveColorValue(white), 0xFFFFFFFF);
+    });
+
+    test('per-second limiter drops bursts and admits after a second', () {
+      final limiter = JikkyoPerSecondLimiter();
+      const limited = JikkyoSettings(maxPerSecond: 2);
+      expect(limiter.admit(limited, 1000), isTrue);
+      expect(limiter.admit(limited, 1100), isTrue);
+      expect(limiter.admit(limited, 1200), isFalse);
+      expect(limiter.admit(limited, 2001), isTrue);
+      expect(limiter.admit(JikkyoSettings.defaults, 2002), isTrue);
+      expect(limiter.admit(JikkyoSettings.defaults, 2002), isTrue);
+    });
+
+    test('scroll duration and outline width compose', () {
+      expect(JikkyoSettings.defaults.scrollDurationSeconds, 5.0);
+      expect(
+        const JikkyoSettings(speedPercent: 200).scrollDurationSeconds,
+        2.5,
+      );
+      expect(
+        JikkyoSettings.defaults.outlineStrokeWidth(40),
+        closeTo(5.6, 0.001),
+      );
+      expect(
+        const JikkyoSettings(outlineWidthTenths: 25).outlineStrokeWidth(40),
+        2.5,
+      );
+      expect(
+        const JikkyoSettings(outlineWidthTenths: 0).outlineStrokeWidth(40),
+        0,
+      );
     });
 
     test('matchesFilter applies NG words and the fixed-comment switch', () {

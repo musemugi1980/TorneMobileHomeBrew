@@ -16,6 +16,8 @@
 /// already listed item).
 library;
 
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -374,18 +376,20 @@ class LiveChannelDetailView extends ConsumerStatefulWidget {
 }
 
 class _LiveChannelDetailViewState extends ConsumerState<LiveChannelDetailView> {
-  /// Playback quality choice (plan 33, shared with recordings).
+  /// Playback quality choice (plan 33, shared with recordings;
+  /// explicit DR / 3倍 / モバイル since the KAI fork import).
   /// The visit starts from the saved quality
   /// (playbackQualityProvider) and a change here writes back
   /// to it, so the choice carries to the next viewing. Null
   /// until the viewer touches the choice on this visit — the
   /// saved value, including its asynchronous restore, shows
   /// through meanwhile.
-  bool? _useMobileChoice;
+  PlaybackQuality? _qualityChoice;
 
   /// The quality in effect on this visit: this screen's own
   /// choice once made, the saved quality otherwise.
-  bool get _useMobile => _useMobileChoice ?? ref.read(playbackQualityProvider);
+  PlaybackQuality get _quality =>
+      _qualityChoice ?? ref.read(playbackQualityProvider);
 
   /// A viewing start is in flight (plan 35 guard, shared with
   /// recordings): while set, the button is disabled and _watch
@@ -402,13 +406,13 @@ class _LiveChannelDetailViewState extends ConsumerState<LiveChannelDetailView> {
     // once made, the saved quality otherwise. Watching the
     // saved quality rebuilds this view when its asynchronous
     // restore lands.
-    final bool useMobile =
-        _useMobileChoice ?? ref.watch(playbackQualityProvider);
-    final originalRes = ch.originalRes;
-    final mobileRes = ch.mobileRes;
-    final originalLabel = originalRes?.quality == null
-        ? '元画質'
-        : '元画質 (${resQualityLabel(originalRes!.quality)})';
+    final PlaybackQuality preferredQuality =
+        _qualityChoice ?? ref.watch(playbackQualityProvider);
+    // Only the qualities this channel actually offers are
+    // presented; the saved preference resolves onto one of
+    // them (core/playback_quality.dart).
+    final availableQualities = ch.res.availableQualities;
+    final effectiveQuality = ch.res.effectiveQuality(preferredQuality);
     final start = ch.programStart;
     final end = ch.programEnd;
     return ListView(
@@ -456,17 +460,20 @@ class _LiveChannelDetailViewState extends ConsumerState<LiveChannelDetailView> {
           Text(ch.longDescription!),
         ],
         const SizedBox(height: 24),
-        if (mobileRes != null) ...[
+        if (availableQualities.length > 1) ...[
           Text('再生画質', style: Theme.of(context).textTheme.titleSmall),
           const SizedBox(height: 8),
-          SegmentedButton<bool>(
+          SegmentedButton<PlaybackQuality>(
             segments: [
-              ButtonSegment(value: false, label: Text(originalLabel)),
-              const ButtonSegment(value: true, label: Text('モバイル')),
+              for (final quality in availableQualities)
+                ButtonSegment(
+                  value: quality,
+                  label: Text(ch.res.qualityLabel(quality)),
+                ),
             ],
-            selected: {useMobile},
+            selected: {effectiveQuality!},
             onSelectionChanged: (selection) {
-              setState(() => _useMobileChoice = selection.first);
+              setState(() => _qualityChoice = selection.first);
               ref.read(playbackQualityProvider.notifier).set(selection.first);
             },
           ),
@@ -497,8 +504,7 @@ class _LiveChannelDetailViewState extends ConsumerState<LiveChannelDetailView> {
       return;
     }
     final res =
-        (_useMobile ? channel.mobileRes : channel.originalRes) ??
-        channel.res.first;
+        channel.res.resForPreferredQuality(_quality) ?? channel.res.first;
     setState(() => _starting = true);
     try {
       await startPlaybackAndShowPlayer(
@@ -514,7 +520,7 @@ class _LiveChannelDetailViewState extends ConsumerState<LiveChannelDetailView> {
             zapTargets: zap?.targets,
             zapIndex: zap?.index ?? 0,
             miniGuideReg: reg,
-            loadMiniGuide: () => _loadMiniGuideEntries(ref),
+            loadMiniGuide: (onPartial) => _loadMiniGuideEntries(ref, onPartial),
             // The freeze recovery's restart route (plan
             // 175): the same start this viewing ran.
             liveRestart: () => engine.startLivePlayback(channel, res),
@@ -539,31 +545,105 @@ class _LiveChannelDetailViewState extends ConsumerState<LiveChannelDetailView> {
   /// (player_mini_guide.dart): the three band guides with
   /// the subchannel setting applied, as the guide screen
   /// shows them, and the reservation index the schedules
-  /// share. A band whose guide fails to load contributes
-  /// nothing — the strip still shows the other bands.
-  Future<List<MiniGuideEntry>> _loadMiniGuideEntries(WidgetRef ref) async {
+  /// share.
+  ///
+  /// Loading is parallel and progressive: each band is
+  /// reported through [onPartial] as soon as it lands, a
+  /// band already held by its provider is used as-is, and
+  /// every band (and the schedules) is bounded by
+  /// [_miniGuideTimeout]. The previous shape awaited the
+  /// three full eight-day guides and then the schedules
+  /// strictly in series with no bound, so one slow or
+  /// empty satellite band kept the strip spinning for
+  /// minutes even though the terrestrial guide was ready.
+  static const _miniGuideTimeout = Duration(seconds: 10);
+
+  Future<List<MiniGuideEntry>> _loadMiniGuideEntries(
+    WidgetRef ref,
+    void Function(List<MiniGuideEntry> entries) onPartial,
+  ) async {
+    final diag = ref.read(diagLogProvider);
+    final stopwatch = Stopwatch()..start();
+    diag(DiagCategory.miniGuide, 'mini guide load start');
     final showSubchannels = ref.read(showSubchannelsProvider);
-    final guides = <EpgGuide>[];
-    for (final provider in [
-      epgGuideProvider,
-      bsEpgGuideProvider,
-      csEpgGuideProvider,
-    ]) {
-      try {
-        final guide = await ref.read(provider(reg).future);
-        guides.add(guideWithSubchannelSetting(guide, showSubchannels));
-      } catch (_) {
-        // One band's failure leaves the others standing.
-      }
-    }
-    final schedules = await ref
-        .read(schedulesProvider(reg).future)
-        .catchError((_) => const <RecordSchedule>[]);
-    return buildMiniGuideEntries(
-      guides: guides,
+    final providers = [
+      ('terrestrial', epgGuideProvider),
+      ('bs', bsEpgGuideProvider),
+      ('cs', csEpgGuideProvider),
+    ];
+    final guides = List<EpgGuide?>.filled(providers.length, null);
+    var schedules = const <RecordSchedule>[];
+
+    List<MiniGuideEntry> build() => buildMiniGuideEntries(
+      guides: [
+        for (final guide in guides)
+          if (guide != null) guideWithSubchannelSetting(guide, showSubchannels),
+      ],
       now: DateTime.now(),
       reservedIndex: EpgReservedIndex.fromSchedules(schedules),
     );
+
+    Future<void> loadBand(int index) async {
+      final (name, provider) = providers[index];
+      final bandWatch = Stopwatch()..start();
+      try {
+        final held = ref.read(provider(reg));
+        final cached = held.hasValue;
+        final guide = cached
+            ? held.value!
+            : await ref.read(provider(reg).future).timeout(_miniGuideTimeout);
+        guides[index] = guide;
+        final entries = build();
+        diag(
+          DiagCategory.miniGuide,
+          'mini guide band=$name cache=$cached '
+          'services=${guide.services.length} '
+          'events=${guide.services.fold<int>(0, (sum, s) => sum + s.events.length)} '
+          'entries=${entries.length} '
+          'elapsed=${bandWatch.elapsedMilliseconds}ms',
+        );
+        onPartial(entries);
+      } catch (e) {
+        diag(
+          DiagCategory.miniGuide,
+          'mini guide band=$name error=$e '
+          'elapsed=${bandWatch.elapsedMilliseconds}ms',
+        );
+      }
+    }
+
+    Future<void> loadSchedules() async {
+      final scheduleWatch = Stopwatch()..start();
+      try {
+        schedules = await ref
+            .read(schedulesProvider(reg).future)
+            .timeout(_miniGuideTimeout);
+        diag(
+          DiagCategory.miniGuide,
+          'mini guide schedules=${schedules.length} '
+          'elapsed=${scheduleWatch.elapsedMilliseconds}ms',
+        );
+        if (guides.any((guide) => guide != null)) onPartial(build());
+      } catch (e) {
+        diag(
+          DiagCategory.miniGuide,
+          'mini guide schedules error=$e '
+          'elapsed=${scheduleWatch.elapsedMilliseconds}ms',
+        );
+      }
+    }
+
+    await Future.wait([
+      for (var i = 0; i < providers.length; i++) loadBand(i),
+      loadSchedules(),
+    ]);
+    final entries = build();
+    diag(
+      DiagCategory.miniGuide,
+      'mini guide load done entries=${entries.length} '
+      'elapsed=${stopwatch.elapsedMilliseconds}ms',
+    );
+    return entries;
   }
 
   /// The zap targets for viewing [channel] (channel
@@ -588,13 +668,21 @@ class _LiveChannelDetailViewState extends ConsumerState<LiveChannelDetailView> {
     );
     for (final band in visible) {
       if (!band.channels.any((c) => c.id == channel.id)) continue;
-      final useMobile = _useMobile;
+      final quality = _quality;
+      // Station logos for the switching header, from the
+      // band's logo map when it has already loaded; the
+      // header simply omits the logo otherwise.
+      final logos = switch (liveBandKind(band)) {
+        LiveBandKind.bs => ref.read(bsChannelLogosProvider(reg)).value,
+        LiveBandKind.cs => ref.read(csChannelLogosProvider(reg)).value,
+        _ => ref.read(channelLogosProvider(reg)).value,
+      };
       final targets = <PlayerZapTarget>[];
       var index = -1;
       for (final c in band.channels) {
         if (c.res.isEmpty) continue;
         if (c.id == channel.id) index = targets.length;
-        final res = (useMobile ? c.mobileRes : c.originalRes) ?? c.res.first;
+        final res = c.res.resForPreferredQuality(quality) ?? c.res.first;
         targets.add(
           PlayerZapTarget(
             name: c.channelName ?? c.programTitle,
@@ -605,6 +693,7 @@ class _LiveChannelDetailViewState extends ConsumerState<LiveChannelDetailView> {
               c.serviceId,
             ),
             jikkyoSource: _jikkyoSourceFor(c),
+            logoBytes: c.serviceId == null ? null : logos?[c.serviceId],
           ),
         );
       }

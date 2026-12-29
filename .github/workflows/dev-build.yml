@@ -222,7 +222,7 @@ jobs:
                 # (Windows は CI ビルドに移行したため保持リストから外した。
                 # 今回の dist に含まれるので通常の判定で保持される。)
                 case "${name}" in
-                  TorneMobileHomeBrew-dev-linux.tar.gz|TorneMobileHomeBrew-dev-macos.zip)
+                  TorneMobileHomeBrew-dev-tv.apk|TorneMobileHomeBrew-dev-linux.tar.gz|TorneMobileHomeBrew-dev-windows.zip|TorneMobileHomeBrew-dev-macos.zip)
                     keep=1
                     ;;
                 esac

@@ -1,6 +1,8 @@
 /// Device / registration / information models (plan 12.5).
 library;
 
+import 'dart:convert';
+
 import '../json_util.dart';
 import '../token.dart';
 
@@ -25,18 +27,6 @@ class UpnpServiceInfo {
 /// Identification as a nasne is by description content, not by SSDP
 /// headers: the real device's SSDP response carries no USN for the DMS
 /// device (plan 11.2), so the description is the source of truth.
-/// serviceType URN of the PIXELA tuner control service. Its
-/// presence in a description identifies a PIXELA tuner across all
-/// model variants (docs/pixela-support-design.md section 2).
-const String pixelaAirTunerControlServiceType =
-    'urn:schemas-pixela.jp:service:X_AirTunerControl:1';
-
-/// serviceType URN of the standard UPnP ContentDirectory service.
-/// Its presence is what makes a media server a candidate generic
-/// DTCP-IP device (docs/generic-dtcp-live-design.md section 2).
-const String contentDirectoryServiceType =
-    'urn:schemas-upnp-org:service:ContentDirectory:1';
-
 class NasneDevice {
   const NasneDevice({
     required this.host,
@@ -46,7 +36,6 @@ class NasneDevice {
     required this.manufacturer,
     required this.udn,
     required this.services,
-    this.serialNumber,
   });
 
   /// Host name / IP address the description was fetched from.
@@ -58,29 +47,10 @@ class NasneDevice {
   final String manufacturer;
   final String udn;
 
-  /// `<serialNumber>` from the description, when the device
-  /// publishes one (PIXELA tuners do; nasne does not).
-  final String? serialNumber;
-
   /// serviceType URN -> service info.
   final Map<String, UpnpServiceInfo> services;
 
   bool get isNasne => modelName == 'nasne';
-
-  /// A PIXELA tuner is identified by the X_AirTunerControl
-  /// service, not by a modelName list (design section 2.1).
-  bool get isPixela => services.containsKey(pixelaAirTunerControlServiceType);
-
-  /// A generic DTCP-IP device: a media server that is neither a
-  /// nasne nor a PIXELA tuner but does expose a ContentDirectory
-  /// (docs/generic-dtcp-live-design.md section 2). This is only
-  /// the discovery filter; registration additionally proves a
-  /// live band exists, so an unrelated media server (a PC share
-  /// and the like) never becomes a registration.
-  bool get isGenericDtcp =>
-      !isNasne &&
-      !isPixela &&
-      services.containsKey(contentDirectoryServiceType);
 
   Uri? controlUrl(String serviceType) => services[serviceType]?.controlUrl;
 
@@ -355,6 +325,96 @@ class RegisteredGenericDtcp {
   }
 }
 
+/// The longest viewer-chosen display name kept for a device.
+const int nasneDisplayNameMaxLength = 64;
+
+/// The stable key a viewer's display name for [reg] is stored
+/// under: the UDN when the device reported one, else its MAC
+/// address, else its host. Host alone would lose the name
+/// when the device's address changes, so it is the last
+/// resort. Display names live in their own key-value entry,
+/// apart from the registration record itself (adopted from
+/// tak's torne mobile HB KAI): a corrupt or unreadable names
+/// value can only lose the names, never a registration.
+String nasneDisplayNameKey(RegisteredNasne reg) {
+  if (reg.udn.trim().isNotEmpty) return 'udn:${reg.udn.trim()}';
+  if (reg.macAddr.trim().isNotEmpty) {
+    return 'mac:${reg.macAddr.trim().toLowerCase()}';
+  }
+  return 'host:${reg.host.trim()}';
+}
+
+/// Normalises a viewer-entered display name: trimmed and
+/// length-capped; empty means "no custom name".
+String normalizeNasneDisplayName(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.length <= nasneDisplayNameMaxLength) return trimmed;
+  return trimmed.substring(0, nasneDisplayNameMaxLength).trim();
+}
+
+/// Parses the stored display-names value (a JSON object of
+/// key to name). Anything unreadable answers an empty map —
+/// the names are a display convenience and their loss must
+/// never take the registrations with them.
+Map<String, String> parseNasneDisplayNames(String? raw) {
+  if (raw == null || raw.trim().isEmpty) return const {};
+  try {
+    final decoded = jsonDecode(raw);
+    if (decoded is! Map) return const {};
+    return Map.unmodifiable({
+      for (final entry in decoded.entries)
+        if (entry.key.toString().isNotEmpty &&
+            normalizeNasneDisplayName(entry.value.toString()).isNotEmpty)
+          entry.key.toString(): normalizeNasneDisplayName(
+            entry.value.toString(),
+          ),
+    });
+  } catch (_) {
+    return const {};
+  }
+}
+
+String encodeNasneDisplayNames(Map<String, String> names) => jsonEncode({
+  for (final entry in names.entries)
+    if (normalizeNasneDisplayName(entry.value).isNotEmpty)
+      entry.key: normalizeNasneDisplayName(entry.value),
+});
+
+/// The name [reg] is shown under: the viewer's display name
+/// when one is set, else the name the device itself reports.
+String resolveNasneDisplayName(
+  RegisteredNasne reg,
+  Map<String, String> displayNames,
+) {
+  final custom = displayNames[nasneDisplayNameKey(reg)]?.trim() ?? '';
+  if (custom.isNotEmpty) return custom;
+  final friendly = reg.friendlyName.trim();
+  return friendly.isNotEmpty ? friendly : 'nasne';
+}
+
+/// The registrations whose display name, device name or host
+/// contains [query] (case-insensitive). An empty query keeps
+/// every registration. This only narrows what a list shows;
+/// it never changes the selected device or merges devices.
+List<RegisteredNasne> filterRegistrations(
+  List<RegisteredNasne> registrations,
+  Map<String, String> displayNames,
+  String query,
+) {
+  final needle = query.trim().toLowerCase();
+  if (needle.isEmpty) return registrations;
+  return [
+    for (final reg in registrations)
+      if (resolveNasneDisplayName(
+            reg,
+            displayNames,
+          ).toLowerCase().contains(needle) ||
+          reg.friendlyName.toLowerCase().contains(needle) ||
+          reg.host.toLowerCase().contains(needle))
+        reg,
+  ];
+}
+
 /// Aggregated device information from the `status/*Get` reads (plan 12.5).
 class DeviceInfo {
   const DeviceInfo({
@@ -500,7 +560,13 @@ class NetworkInfo {
 /// `status/BCASInfoGet`. [cardId] identifies the B-CAS card; mask it in
 /// displays and records (plan section 7 convention).
 class BcasInfo {
-  const BcasInfo({this.cardId, this.info, this.returnCode, this.status, this.sw});
+  const BcasInfo({
+    this.cardId,
+    this.info,
+    this.returnCode,
+    this.status,
+    this.sw,
+  });
 
   final String? cardId;
   final String? info;

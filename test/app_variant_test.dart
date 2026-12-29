@@ -58,7 +58,7 @@ void main() {
       final container = makeContainer(AppVariant.tv);
       container.read(playbackQualityProvider);
       await flush();
-      expect(container.read(playbackQualityProvider), isTrue);
+      expect(container.read(playbackQualityProvider), PlaybackQuality.mobile);
     });
 
     test('TV restores a stored original choice', () async {
@@ -66,14 +66,14 @@ void main() {
       final container = makeContainer(AppVariant.tv);
       container.read(playbackQualityProvider);
       await flush();
-      expect(container.read(playbackQualityProvider), isFalse);
+      expect(container.read(playbackQualityProvider), PlaybackQuality.dr);
     });
 
     test('standard with nothing stored starts from the original', () async {
       final container = makeContainer(AppVariant.standard);
       container.read(playbackQualityProvider);
       await flush();
-      expect(container.read(playbackQualityProvider), isFalse);
+      expect(container.read(playbackQualityProvider), PlaybackQuality.dr);
     });
   });
 }

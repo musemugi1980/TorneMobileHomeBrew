@@ -127,12 +127,16 @@ abstract interface class DeviceInfoService {
   Future<void> startPhysicalInfo(Channel channel);
 
   /// Reads the current sample of the open measurement
-  /// session (channelPhysicalInfoGet).
-  Future<AntennaSignalSample> getPhysicalInfo();
+  /// session (channelPhysicalInfoGet). The unit keys the
+  /// reading by the same physical channel Start opened:
+  /// omitting it is rejected with HTTP 400 (measured on
+  /// CECH-ZNR2J firmware 2.60).
+  Future<AntennaSignalSample> getPhysicalInfo(Channel channel);
 
   /// Closes the measurement session
-  /// (channelPhysicalInfoGetStop).
-  Future<void> stopPhysicalInfo();
+  /// (channelPhysicalInfoGetStop), addressed by the same
+  /// physical channel as Start and Get.
+  Future<void> stopPhysicalInfo(Channel channel);
 }
 
 /// Reservations (UPnP SOAP X_ScheduledRecording, plan 12.1 / 12.3).
@@ -291,6 +295,36 @@ abstract interface class PlaybackSession {
 /// the automatic catch-up. Sessions that cannot report it —
 /// and every recorded session — simply do not implement
 /// this.
+/// An optional session capability (fork import, mod.15): the
+/// upstream stream and the AKE session behind a playback can
+/// be dropped immediately — freeing the unit's tuner / stream
+/// slot — without ending the playback session itself, and
+/// re-established later with [resumeUpstream]. Both calls are
+/// idempotent: suspending a suspended (or stopped) session
+/// and resuming a running one complete normally, so callers
+/// racing a teardown or a second release need no guard of
+/// their own. While suspended, the session must not silently
+/// re-acquire the upstream (a stray player request is refused
+/// instead); only [resumeUpstream] brings it back.
+abstract interface class UpstreamSuspendable {
+  /// Drops the upstream stream and the AKE session now. The
+  /// loopback endpoint stays alive for [resumeUpstream].
+  Future<void> suspendUpstream();
+
+  /// Re-establishes the upstream after [suspendUpstream].
+  /// [forceReauthenticate] asks for a fresh AKE session even
+  /// when the old one's keys are still cached (the suspended
+  /// session's keys are never reused either way). [position]
+  /// is where a chase recording should resume; live viewing
+  /// resumes at the live edge and a seekable recording at
+  /// whatever range the player asks for next, so both ignore
+  /// it.
+  Future<void> resumeUpstream({
+    bool forceReauthenticate = false,
+    Duration? position,
+  });
+}
+
 abstract interface class LiveBankProbe {
   /// Seconds of live content banked ahead of the play
   /// position, or null when no estimate is available yet

@@ -1,7 +1,10 @@
 /// Programme guide screen (plan 21): the channel x time grid for
 /// one broadcasting band (terrestrial / BS / CS) at a time, in the
 /// official torne layout style —
-/// channels as columns, time flowing downwards, one day at a time.
+/// channels as columns, time flowing downwards on one continuous
+/// axis across days (plan 189.3: scrolling crosses midnight
+/// seamlessly; the day selector jumps to a day and follows the
+/// scroll).
 /// Data comes from MetadataService.getProgrammeGuide (the EPGGet
 /// dataset behind the MetadataService boundary, plan 12.8); the
 /// screen only slices and renders it.
@@ -14,9 +17,9 @@ library;
 
 import 'dart:async';
 import 'dart:math' as math;
-import 'dart:typed_data';
 
 import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -25,7 +28,10 @@ import '../app/state.dart';
 import '../app/bs_epg_providers.dart';
 import '../app/cs_epg_providers.dart';
 import '../core/core.dart';
+import 'channel_badge.dart';
 import 'epg_genre.dart';
+import 'epg_header_layout.dart';
+import 'epg_grid_cache.dart';
 import 'epg_reserved.dart';
 import 'epg_reserved_style.dart';
 import 'epg_title_badges.dart';
@@ -36,89 +42,18 @@ import 'error_messages.dart';
 import 'format.dart';
 import 'live_screen.dart';
 import 'schedule_form.dart';
+import 'epg_continuous_policy.dart';
 import 'epg_subchannel_visibility.dart';
 import 'epg_zoom.dart';
 import 'tv_focus.dart';
 import 'widgets.dart';
 
-/// The grid's fixed chrome: the time ruler's width and
-/// the channel header's height. The grid's units
-/// themselves (pixels per minute, the column width) live
-/// in epg_zoom.dart and scale with the pinch zoom.
+/// The time ruler's width. The header rows' heights live
+/// in epg_header_layout.dart (compact on short landscape
+/// windows, plan 211); the grid's units themselves
+/// (pixels per minute, the column width) live in
+/// epg_zoom.dart and scale with the pinch zoom.
 const double _rulerWidth = 40;
-const double _headerHeight = 54;
-
-/// Scroll physics that always settles with the grid aligned to a
-/// channel-column boundary. Without it the horizontal scroll can
-/// rest a few pixels into a column, leaving the leftmost visible
-/// column clipped by the viewport edge (its start-time labels lose
-/// their first glyph, plan 22).
-class _ChannelSnapPhysics extends ScrollPhysics {
-  const _ChannelSnapPhysics({super.parent, required this.channelWidth});
-
-  /// The channel column's width at the current zoom
-  /// scale (epg_zoom.dart): the boundary the scroll
-  /// settles on.
-  final double channelWidth;
-
-  @override
-  _ChannelSnapPhysics applyTo(ScrollPhysics? ancestor) => _ChannelSnapPhysics(
-    parent: buildParent(ancestor),
-    channelWidth: channelWidth,
-  );
-
-  @override
-  Simulation? createBallisticSimulation(
-    ScrollMetrics position,
-    double velocity,
-  ) {
-    if ((velocity <= 0.0 && position.pixels <= position.minScrollExtent) ||
-        (velocity >= 0.0 && position.pixels >= position.maxScrollExtent)) {
-      return super.createBallisticSimulation(position, velocity);
-    }
-    final tolerance = toleranceFor(position);
-    final double nearest =
-        ((position.pixels / channelWidth).round() * channelWidth).clamp(
-          position.minScrollExtent,
-          position.maxScrollExtent,
-        );
-    if (velocity.abs() < tolerance.velocity &&
-        (position.pixels - nearest).abs() < tolerance.distance) {
-      // Already at rest on a boundary: defer to the parent physics,
-      // whose simulation is null in this state, so the position goes
-      // idle. Returning another spring simulation here would loop
-      // forever: BallisticScrollActivity re-enters goBallistic(0) when
-      // its simulation completes, so a degenerate start == end spring
-      // is recreated endlessly, the position never goes idle, and
-      // pointer input to the grid stops being delivered (plan 23).
-      return super.createBallisticSimulation(position, velocity);
-    }
-    if (velocity.abs() < tolerance.velocity) {
-      // Slow or finished drag: settle to the nearest boundary.
-      return ScrollSpringSimulation(
-        spring,
-        position.pixels,
-        nearest,
-        velocity,
-        tolerance: tolerance,
-      );
-    }
-    // Fling: continue to the next boundary in the fling direction.
-    final double target = velocity > 0
-        ? (position.pixels / channelWidth).ceil() * channelWidth
-        : (position.pixels / channelWidth).floor() * channelWidth;
-    if (target == position.pixels) {
-      return super.createBallisticSimulation(position, velocity);
-    }
-    return ScrollSpringSimulation(
-      spring,
-      position.pixels,
-      target.clamp(position.minScrollExtent, position.maxScrollExtent),
-      velocity,
-      tolerance: tolerance,
-    );
-  }
-}
 
 /// Scroll behaviour for the programme guide: on top of the
 /// default drag devices, a pressed mouse button also drags, so
@@ -185,7 +120,6 @@ class _GuideGridScroll extends StatefulWidget {
     required this.gridController,
     required this.bodyController,
     required this.zoomScale,
-    required this.channelWidth,
     required this.onZoomUpdate,
     required this.child,
   });
@@ -196,11 +130,8 @@ class _GuideGridScroll extends StatefulWidget {
   /// Vertical (time axis) scroll of the day grid.
   final ScrollController bodyController;
 
-  /// The pinch zoom's current scale (epg_zoom.dart), and
-  /// the channel column's width at it (the snap physics'
-  /// boundary).
+  /// The pinch zoom's current scale (epg_zoom.dart).
   final double zoomScale;
-  final double channelWidth;
 
   /// Reports a zoom change from a pinch (two pointers, or
   /// a trackpad's scale signal): the new scale, and the
@@ -426,7 +357,7 @@ class _GuideGridScrollState extends State<_GuideGridScroll> {
           child: SingleChildScrollView(
             controller: widget.gridController,
             scrollDirection: Axis.horizontal,
-            physics: _ChannelSnapPhysics(channelWidth: widget.channelWidth),
+            physics: const ClampingScrollPhysics(),
             child: widget.child,
           ),
         ),
@@ -454,6 +385,12 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
   final _gridController = ScrollController();
   bool _syncing = false;
 
+  /// Compact-layout chrome hiding (plan 212): scrolling
+  /// down into the grid hides the title bar and band
+  /// switch, scrolling back up restores them.
+  final _chromeHider = EpgChromeHider();
+  double _lastBodyOffset = 0;
+
   /// The pinch zoom's scale (epg_zoom.dart) and its
   /// transient percentage badge: the badge shows while a
   /// pinch lands and for a moment after, then fades.
@@ -461,11 +398,45 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
   bool _zoomBadgeVisible = false;
   Timer? _zoomBadgeTimer;
 
+  /// One pending zoom-anchor correction. A pinch can report
+  /// several scale updates before the next frame; queueing a
+  /// post-frame jump for each one makes later corrections read
+  /// offsets already moved by earlier ones and compound. The
+  /// first update in a frame captures the base scale/offsets,
+  /// later updates only replace the target scale/focal point,
+  /// and one correction runs after layout.
+  bool _zoomAnchorScheduled = false;
+  double _pendingZoomBaseScale = 1.0;
+  double _pendingZoomScale = 1.0;
+  Offset _pendingZoomBaseFocal = Offset.zero;
+  Offset _pendingZoomFocal = Offset.zero;
+  double _pendingZoomBaseGridOffset = 0;
+  double _pendingZoomBaseBodyOffset = 0;
+
   @override
   void initState() {
     super.initState();
     _link(_rulerController, _bodyController);
     _link(_bodyController, _rulerController);
+    _bodyController.addListener(_trackChromeHiding);
+  }
+
+  /// Feeds user-driven vertical scrolling to the chrome
+  /// hider. Programmatic jumps (scroll-to-now, day tab,
+  /// zoom anchoring) report an idle user scroll
+  /// direction and are ignored, so the chrome only
+  /// reacts to the viewer's own swipes.
+  void _trackChromeHiding() {
+    if (!_bodyController.hasClients) return;
+    final position = _bodyController.position;
+    final offset = position.pixels;
+    final delta = offset - _lastBodyOffset;
+    _lastBodyOffset = offset;
+    if (position.userScrollDirection == ScrollDirection.idle) return;
+    final compact = EpgHeaderLayout.forSize(MediaQuery.sizeOf(context)).compact;
+    if (_chromeHider.update(compact: compact, offset: offset, delta: delta)) {
+      setState(() {});
+    }
   }
 
   void _link(ScrollController from, ScrollController to) {
@@ -495,36 +466,55 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
   /// height corrected by the channel header that sits
   /// above the day grid inside the scrollable area.
   void _handleZoomUpdate(double scale, Offset focal) {
-    if (scale == _zoomScale) return;
-    final oldMetrics = computeEpgZoomMetrics(_zoomScale);
-    final newMetrics = computeEpgZoomMetrics(scale);
-    setState(() => _zoomScale = scale);
+    if (scale == _zoomScale && !_zoomAnchorScheduled) return;
+    if (!_zoomAnchorScheduled) {
+      _pendingZoomBaseScale = _zoomScale;
+      _pendingZoomBaseFocal = focal;
+      _pendingZoomBaseGridOffset = _gridController.hasClients
+          ? _gridController.offset
+          : 0;
+      _pendingZoomBaseBodyOffset = _bodyController.hasClients
+          ? _bodyController.offset
+          : 0;
+      _zoomAnchorScheduled = true;
+      final channelHeaderHeight = EpgHeaderLayout.forSize(
+        MediaQuery.sizeOf(context),
+      ).channelHeaderHeight;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _zoomAnchorScheduled = false;
+        if (!mounted) return;
+        final oldMetrics = computeEpgZoomMetrics(_pendingZoomBaseScale);
+        final newMetrics = computeEpgZoomMetrics(_pendingZoomScale);
+        if (_gridController.hasClients) {
+          _gridController.jumpTo(
+            computeZoomAnchoredOffset(
+              currentOffset: _pendingZoomBaseGridOffset,
+              focalCoord: _pendingZoomFocal.dx,
+              focalCoordAtStart: _pendingZoomBaseFocal.dx,
+              oldUnit: oldMetrics.channelWidth,
+              newUnit: newMetrics.channelWidth,
+              maxScrollExtent: _gridController.position.maxScrollExtent,
+            ),
+          );
+        }
+        if (_bodyController.hasClients) {
+          _bodyController.jumpTo(
+            computeZoomAnchoredOffset(
+              currentOffset: _pendingZoomBaseBodyOffset,
+              focalCoord: _pendingZoomFocal.dy - channelHeaderHeight,
+              focalCoordAtStart: _pendingZoomBaseFocal.dy - channelHeaderHeight,
+              oldUnit: oldMetrics.pxPerMinute,
+              newUnit: newMetrics.pxPerMinute,
+              maxScrollExtent: _bodyController.position.maxScrollExtent,
+            ),
+          );
+        }
+      });
+    }
+    _pendingZoomScale = scale;
+    _pendingZoomFocal = focal;
+    if (scale != _zoomScale) setState(() => _zoomScale = scale);
     _showZoomBadge();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      if (_gridController.hasClients) {
-        _gridController.jumpTo(
-          computeZoomAnchoredOffset(
-            currentOffset: _gridController.offset,
-            focalCoord: focal.dx,
-            oldUnit: oldMetrics.channelWidth,
-            newUnit: newMetrics.channelWidth,
-            maxScrollExtent: _gridController.position.maxScrollExtent,
-          ),
-        );
-      }
-      if (_bodyController.hasClients) {
-        _bodyController.jumpTo(
-          computeZoomAnchoredOffset(
-            currentOffset: _bodyController.offset,
-            focalCoord: focal.dy - _headerHeight,
-            oldUnit: oldMetrics.pxPerMinute,
-            newUnit: newMetrics.pxPerMinute,
-            maxScrollExtent: _bodyController.position.maxScrollExtent,
-          ),
-        );
-      }
-    });
   }
 
   void _showZoomBadge() {
@@ -569,35 +559,34 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
         body: const GenericDtcpUnsupportedView(feature: '番組表'),
       );
     }
-    final reg = switch (device) {
-      SelectedNasneDevice(:final registration) => registration,
-      _ => null,
-    };
+    final reg = ref.watch(selectedRegistrationProvider);
+    final layout = EpgHeaderLayout.forSize(MediaQuery.sizeOf(context));
+    final actions = <Widget>[
+      if (reg != null)
+        IconButton(
+          icon: const Icon(Icons.search),
+          tooltip: '番組検索',
+          onPressed: () => Navigator.of(context).push(
+            MaterialPageRoute<void>(builder: (_) => EpgSearchScreen(reg: reg)),
+          ),
+        ),
+      if (reg != null)
+        IconButton(
+          icon: const Icon(Icons.refresh),
+          tooltip: '更新',
+          onPressed: () {
+            ref.invalidate(schedulesProvider(reg));
+            _invalidateBandProviders(reg, _selectedBand);
+          },
+        ),
+    ];
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('番組表'),
-        actions: [
-          if (reg != null)
-            IconButton(
-              icon: const Icon(Icons.search),
-              tooltip: '番組検索',
-              onPressed: () => Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (_) => EpgSearchScreen(reg: reg),
-                ),
-              ),
-            ),
-          if (reg != null)
-            IconButton(
-              icon: const Icon(Icons.refresh),
-              tooltip: '更新',
-              onPressed: () {
-                ref.invalidate(schedulesProvider(reg));
-                _invalidateBandProviders(reg, _selectedBand);
-              },
-            ),
-        ],
-      ),
+      // In the compact layout the title bar lives in the
+      // body so it can fold away on scroll (plan 212);
+      // otherwise it is the usual AppBar.
+      appBar: layout.compact
+          ? null
+          : AppBar(title: const Text('番組表'), actions: actions),
       body: reg == null
           ? NoDeviceView(
               onRegister: () =>
@@ -605,7 +594,37 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
             )
           : ScrollConfiguration(
               behavior: const _EpgScrollBehavior(),
-              child: _buildBandGuide(reg),
+              // No AppBar in compact mode, so keep the
+              // title bar clear of the status bar.
+              child: SafeArea(
+                bottom: false,
+                left: false,
+                right: false,
+                child: Column(
+                  children: [
+                    if (layout.compact)
+                      _CollapsibleChrome(
+                        hidden: _chromeHider.hidden,
+                        child: SizedBox(
+                          height: layout.appBarHeight,
+                          child: Row(
+                            children: [
+                              const SizedBox(width: 16),
+                              const Expanded(
+                                child: Text(
+                                  '番組表',
+                                  style: TextStyle(fontSize: 18),
+                                ),
+                              ),
+                              ...actions,
+                            ],
+                          ),
+                        ),
+                      ),
+                    Expanded(child: _buildBandGuide(reg, layout)),
+                  ],
+                ),
+              ),
             ),
     );
   }
@@ -629,7 +648,7 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
     }
   }
 
-  Widget _buildBandGuide(RegisteredNasne reg) {
+  Widget _buildBandGuide(RegisteredNasne reg, EpgHeaderLayout layout) {
     final band = _selectedBand;
     final guideAsync = switch (band) {
       bsBroadcastingType => ref.watch(bsEpgGuideProvider(reg)),
@@ -663,29 +682,44 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
 
     return Column(
       children: [
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          child: SegmentedButton<int>(
-            segments: [
-              const ButtonSegment<int>(
-                value: terrestrialBroadcastingType,
-                label: Text('地デジ'),
-              ),
-              const ButtonSegment<int>(
-                value: bsBroadcastingType,
-                label: Text('BS'),
-              ),
-              if (showCs)
+        _CollapsibleChrome(
+          hidden: layout.compact && _chromeHider.hidden,
+          child: Padding(
+            padding: EdgeInsets.symmetric(
+              horizontal: 12,
+              vertical: layout.bandVerticalPadding,
+            ),
+            child: SegmentedButton<int>(
+              style: layout.compact
+                  ? const ButtonStyle(
+                      visualDensity: VisualDensity.compact,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      padding: WidgetStatePropertyAll(
+                        EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                      ),
+                    )
+                  : null,
+              segments: [
                 const ButtonSegment<int>(
-                  value: csBroadcastingType,
-                  label: Text('CS'),
+                  value: terrestrialBroadcastingType,
+                  label: Text('地デジ'),
                 ),
-            ],
-            selected: {_selectedBand},
-            onSelectionChanged: (selection) => setState(() {
-              _selectedBand = selection.first;
-              _scrolledToNow = false;
-            }),
+                const ButtonSegment<int>(
+                  value: bsBroadcastingType,
+                  label: Text('BS'),
+                ),
+                if (showCs)
+                  const ButtonSegment<int>(
+                    value: csBroadcastingType,
+                    label: Text('CS'),
+                  ),
+              ],
+              selected: {_selectedBand},
+              onSelectionChanged: (selection) => setState(() {
+                _selectedBand = selection.first;
+                _scrolledToNow = false;
+              }),
+            ),
           ),
         ),
         Expanded(
@@ -701,6 +735,7 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
             data: (guide) => Stack(
               children: [
                 _GuideView(
+                  layout: layout,
                   reg: reg,
                   reservedIndex: reservedIndex,
                   reservedStyle: ref.watch(epgReservedStyleProvider),
@@ -724,6 +759,14 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
                   onSelectDay: (day) => setState(() {
                     _selectedDay = day;
                     _scrolledToNow = false;
+                  }),
+                  diag: ref.watch(diagLogProvider),
+                  onVisibleDay: (day) => setState(() {
+                    // Scroll-driven day tracking only moves
+                    // the selector's highlight; it must not
+                    // reset the scroll-to-now state or the
+                    // grid (plan 189.3).
+                    if (_selectedDay != day) _selectedDay = day;
                   }),
                   rulerController: _rulerController,
                   bodyController: _bodyController,
@@ -777,8 +820,29 @@ class _EpgScreenState extends ConsumerState<EpgScreen> {
   }
 }
 
-class _GuideView extends StatelessWidget {
+/// Folds its child away vertically when [hidden]
+/// (plan 212), animating the height so the grid grows
+/// smoothly instead of jumping.
+class _CollapsibleChrome extends StatelessWidget {
+  const _CollapsibleChrome({required this.hidden, required this.child});
+
+  final bool hidden;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedSize(
+      duration: const Duration(milliseconds: 200),
+      curve: Curves.easeInOut,
+      alignment: Alignment.topCenter,
+      child: hidden ? const SizedBox(width: double.infinity, height: 0) : child,
+    );
+  }
+}
+
+class _GuideView extends StatefulWidget {
   const _GuideView({
+    required this.layout,
     required this.reg,
     required this.reservedIndex,
     required this.reservedStyle,
@@ -791,6 +855,8 @@ class _GuideView extends StatelessWidget {
     required this.logos,
     required this.selectedDay,
     required this.onSelectDay,
+    required this.diag,
+    required this.onVisibleDay,
     required this.rulerController,
     required this.bodyController,
     required this.gridController,
@@ -798,6 +864,7 @@ class _GuideView extends StatelessWidget {
     required this.onScrolledToNow,
   });
 
+  final EpgHeaderLayout layout;
   final RegisteredNasne reg;
 
   /// Which events already have a reservation (plan 120).
@@ -827,6 +894,14 @@ class _GuideView extends StatelessWidget {
   final Map<int, List<int>> logos;
   final DateTime? selectedDay;
   final ValueChanged<DateTime> onSelectDay;
+
+  /// Diagnostics sink for the continuous axis (plan 189.3).
+  final DiagLog diag;
+
+  /// Reports the day the viewport's top has scrolled into,
+  /// so the day selector's highlight can follow the scroll
+  /// without the grid being rebuilt for the new day.
+  final ValueChanged<DateTime> onVisibleDay;
   final ScrollController rulerController;
   final ScrollController bodyController;
   final ScrollController gridController;
@@ -834,7 +909,125 @@ class _GuideView extends StatelessWidget {
   final VoidCallback onScrolledToNow;
 
   @override
+  State<_GuideView> createState() => _GuideViewState();
+}
+
+class _GuideViewState extends State<_GuideView> {
+  /// Day-event slices and logo bytes for the virtualised
+  /// grid (epg_grid_cache.dart); identity-keyed, so a
+  /// refreshed guide or logo map invalidates it.
+  final EpgGridCache _cache = EpgGridCache();
+
+  /// The day the viewport's top currently belongs to, as
+  /// tracked from the vertical scroll position (plan
+  /// 189.3). The day selector highlights this day; the
+  /// parent's selected day is only the initial value and
+  /// the tab-jump target.
+  DateTime? _visibleDay;
+
+  /// The timeline geometry of the latest build, kept so
+  /// the scroll listener can map offsets to days.
+  DateTime? _timelineStart;
+  List<DateTime> _days = const [];
+  double _pxPerMinute = 1;
+
+  /// The guide the continuous-axis log line was written
+  /// for (once per guide identity).
+  EpgGuide? _axisLoggedGuide;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.bodyController.addListener(_trackVisibleDay);
+  }
+
+  @override
+  void dispose() {
+    widget.bodyController.removeListener(_trackVisibleDay);
+    super.dispose();
+  }
+
+  /// Maps the vertical scroll position to its day and
+  /// follows it with the selector highlight (and the
+  /// parent's record of the selected day). This never
+  /// moves the scroll position or rebuilds the grid's
+  /// slicing: the grid is one continuous axis.
+  void _trackVisibleDay() {
+    final start = _timelineStart;
+    if (!mounted || start == null || _days.isEmpty) return;
+    if (!widget.bodyController.hasClients) return;
+    final index = epgVisibleDayIndex(
+      widget.bodyController.offset,
+      _pxPerMinute,
+      dayCount: _days.length,
+    );
+    final day = _days[index];
+    if (day == _visibleDay) return;
+    setState(() => _visibleDay = day);
+    widget.onVisibleDay(day);
+    widget.diag(
+      DiagCategory.epgContinuous,
+      'epg continuous: visible day -> ${day.month}/${day.day} '
+      'at offset ${widget.bodyController.offset.round()}',
+    );
+  }
+
+  /// Jumps the continuous axis to [day]: its JST midnight,
+  /// or one hour before now when [day] is today (the same
+  /// landing the initial scroll-to-now uses).
+  void _jumpToDay(DateTime day) {
+    final start = _timelineStart;
+    if (start == null) return;
+    final today = _EpgScreenState._jstDateOf(DateTime.now());
+    final targetInstant = day == today
+        ? DateTime.now().subtract(const Duration(hours: 1))
+        : _EpgScreenState._jstDayStart(day);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !widget.bodyController.hasClients) return;
+      final target = epgTimelineOffsetForInstant(
+        start,
+        targetInstant,
+        _pxPerMinute,
+        totalMinutes: _days.length * epgMinutesPerDay,
+      );
+      final maxExtent = widget.bodyController.position.maxScrollExtent;
+      widget.bodyController.jumpTo(target > maxExtent ? maxExtent : target);
+      widget.diag(
+        DiagCategory.epgContinuous,
+        'epg continuous: tab jump to ${day.month}/${day.day} '
+        'offset ${target.round()}',
+      );
+    });
+  }
+
+  @override
+  void didUpdateWidget(_GuideView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.reservedIndex, widget.reservedIndex) ||
+        !identical(oldWidget.hiddenGenres, widget.hiddenGenres)) {
+      _cache.invalidate();
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final reg = widget.reg;
+    final reservedIndex = widget.reservedIndex;
+    final reservedStyle = widget.reservedStyle;
+    final zoomScale = widget.zoomScale;
+    final onZoomUpdate = widget.onZoomUpdate;
+    final guide = widget.guide;
+    final hiddenGenres = widget.hiddenGenres;
+    final onWatchEvent = widget.onWatchEvent;
+    final onDeleteReserved = widget.onDeleteReserved;
+    final logos = widget.logos;
+    final selectedDay = widget.selectedDay;
+    final onSelectDay = widget.onSelectDay;
+    final rulerController = widget.rulerController;
+    final bodyController = widget.bodyController;
+    final gridController = widget.gridController;
+    final scrolledToNow = widget.scrolledToNow;
+    final onScrolledToNow = widget.onScrolledToNow;
     final metrics = computeEpgZoomMetrics(zoomScale);
     final from = guide.from;
     final to = guide.to;
@@ -854,23 +1047,47 @@ class _GuideView extends StatelessWidget {
         d,
     ];
     final today = _EpgScreenState._jstDateOf(DateTime.now());
-    final day = selectedDay != null && days.contains(selectedDay)
-        ? selectedDay!
-        : (days.contains(today) ? today : days.first);
-    final dayStart = _EpgScreenState._jstDayStart(day);
-    final dayEnd = dayStart.add(const Duration(days: 1));
+    // The continuous axis (plan 189.3): one timeline from
+    // the first day's JST midnight to the last day's end.
+    // The selected day no longer slices the grid; it only
+    // seeds the selector highlight before scrolling starts.
+    final timelineStart = _EpgScreenState._jstDayStart(firstDay);
+    final timelineEnd = timelineStart.add(Duration(days: days.length));
+    final totalMinutes = days.length * epgMinutesPerDay;
+    _timelineStart = timelineStart;
+    _days = days;
+    _pxPerMinute = metrics.pxPerMinute;
+    final day = _visibleDay != null && days.contains(_visibleDay)
+        ? _visibleDay!
+        : (selectedDay != null && days.contains(selectedDay)
+              ? selectedDay
+              : (days.contains(today) ? today : days.first));
+    if (!identical(_axisLoggedGuide, guide)) {
+      _axisLoggedGuide = guide;
+      widget.diag(
+        DiagCategory.epgContinuous,
+        'epg continuous: axis ${days.length} days, '
+        '${guide.services.length} services, '
+        '${guide.eventCount} events, '
+        'start ${timelineStart.toIso8601String()}',
+      );
+    }
 
-    // Initial position: one hour before "now" when today is shown.
-    if (!scrolledToNow && day == today) {
+    // Initial position: one hour before "now" when today
+    // is in range, expressed on the continuous axis.
+    if (!scrolledToNow && days.contains(today)) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (bodyController.hasClients) {
-          final now = DateTime.now();
-          final minutes = now.difference(dayStart).inMinutes - 60;
+          final target = epgTimelineOffsetForInstant(
+            timelineStart,
+            DateTime.now().subtract(const Duration(hours: 1)),
+            metrics.pxPerMinute,
+            totalMinutes: totalMinutes,
+          );
           // Clamp to the scrollable range: late in the evening the
           // raw target exceeds the maximum extent, and an out-of-range
           // rest position leaves the grid in a corrected state that
           // does not accept drags cleanly (plan 23).
-          final target = math.max(0, minutes * metrics.pxPerMinute).toDouble();
           bodyController.jumpTo(
             math.min(target, bodyController.position.maxScrollExtent),
           );
@@ -881,7 +1098,16 @@ class _GuideView extends StatelessWidget {
 
     return Column(
       children: [
-        _DaySelector(days: days, selected: day, onSelect: onSelectDay),
+        _DaySelector(
+          layout: widget.layout,
+          days: days,
+          selected: day,
+          onSelect: (selected) {
+            setState(() => _visibleDay = selected);
+            onSelectDay(selected);
+            _jumpToDay(selected);
+          },
+        ),
         const Divider(height: 1),
         Expanded(
           child: Row(
@@ -891,11 +1117,14 @@ class _GuideView extends StatelessWidget {
                 width: _rulerWidth,
                 child: Column(
                   children: [
-                    const SizedBox(height: _headerHeight),
+                    SizedBox(height: widget.layout.channelHeaderHeight),
                     Expanded(
                       child: _TimeRuler(
                         controller: rulerController,
                         metrics: metrics,
+                        timelineStart: timelineStart,
+                        firstDay: firstDay,
+                        dayCount: days.length,
                       ),
                     ),
                   ],
@@ -903,37 +1132,59 @@ class _GuideView extends StatelessWidget {
               ),
               const VerticalDivider(width: 1),
               Expanded(
-                child: _GuideGridScroll(
-                  gridController: gridController,
-                  bodyController: bodyController,
-                  zoomScale: zoomScale,
-                  channelWidth: metrics.channelWidth,
-                  onZoomUpdate: onZoomUpdate,
-                  child: SizedBox(
-                    width: metrics.channelWidth * guide.services.length,
-                    child: Column(
-                      children: [
-                        _ChannelHeader(
-                          services: guide.services,
-                          logos: logos,
-                          metrics: metrics,
-                        ),
-                        Expanded(
-                          child: _DayGrid(
-                            reg: reg,
-                            reservedIndex: reservedIndex,
-                            reservedStyle: reservedStyle,
-                            metrics: metrics,
+                // The viewport size drives the 2D
+                // virtualisation: only columns / hours
+                // near it are built (epg_grid_cache.dart),
+                // while the scroll extents stay full-size.
+                child: LayoutBuilder(
+                  builder: (context, constraints) => _GuideGridScroll(
+                    gridController: gridController,
+                    bodyController: bodyController,
+                    zoomScale: zoomScale,
+                    onZoomUpdate: onZoomUpdate,
+                    child: SizedBox(
+                      width: metrics.channelWidth * guide.services.length,
+                      child: Column(
+                        children: [
+                          _ChannelHeader(
+                            layout: widget.layout,
                             services: guide.services,
-                            hiddenGenres: hiddenGenres,
-                            onWatchEvent: onWatchEvent,
-                            onDeleteReserved: onDeleteReserved,
-                            dayStart: dayStart,
-                            dayEnd: dayEnd,
-                            controller: bodyController,
+                            logos: logos,
+                            metrics: metrics,
+                            gridController: gridController,
+                            viewportWidth: constraints.maxWidth,
+                            cache: _cache,
                           ),
-                        ),
-                      ],
+                          Expanded(
+                            child: _DayGrid(
+                              reg: reg,
+                              guide: guide,
+                              reservedIndex: reservedIndex,
+                              reservedStyle: reservedStyle,
+                              metrics: metrics,
+                              services: guide.services,
+                              hiddenGenres: hiddenGenres,
+                              onWatchEvent: onWatchEvent,
+                              onDeleteReserved: onDeleteReserved,
+                              timelineStart: timelineStart,
+                              timelineEnd: timelineEnd,
+                              controller: bodyController,
+                              gridController: gridController,
+                              viewportWidth: constraints.maxWidth,
+                              viewportHeight:
+                                  constraints.maxHeight -
+                                  widget.layout.channelHeaderHeight,
+                              cache: _cache,
+                              initialWindowStart:
+                                  !scrolledToNow && days.contains(today)
+                                  ? DateTime.now().subtract(
+                                      const Duration(hours: 2),
+                                    )
+                                  : null,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -948,11 +1199,13 @@ class _GuideView extends StatelessWidget {
 
 class _DaySelector extends StatelessWidget {
   const _DaySelector({
+    required this.layout,
     required this.days,
     required this.selected,
     required this.onSelect,
   });
 
+  final EpgHeaderLayout layout;
   final List<DateTime> days;
   final DateTime selected;
   final ValueChanged<DateTime> onSelect;
@@ -961,16 +1214,24 @@ class _DaySelector extends StatelessWidget {
   Widget build(BuildContext context) {
     final today = _EpgScreenState._jstDateOf(DateTime.now());
     return SizedBox(
-      height: 48,
+      height: layout.daySelectorHeight,
       child: ListView(
         scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+        padding: EdgeInsets.symmetric(
+          horizontal: 8,
+          vertical: layout.compact ? 2 : 6,
+        ),
         children: [
           for (final day in days)
             Padding(
               padding: const EdgeInsets.only(right: 6),
               child: ChoiceChip(
+                visualDensity: layout.compact ? VisualDensity.compact : null,
+                materialTapTargetSize: layout.compact
+                    ? MaterialTapTargetSize.shrinkWrap
+                    : null,
                 label: Text(
+                  style: layout.compact ? const TextStyle(fontSize: 12) : null,
                   day == today
                       ? '今日 ${day.month}/${day.day}'
                       : '${day.month}/${day.day} (${formatWeekdayJst(day.add(const Duration(hours: 9)))})',
@@ -985,98 +1246,251 @@ class _DaySelector extends StatelessWidget {
   }
 }
 
-class _ChannelHeader extends StatelessWidget {
+class _ChannelHeader extends StatefulWidget {
   const _ChannelHeader({
+    required this.layout,
     required this.services,
     required this.logos,
     required this.metrics,
+    required this.gridController,
+    required this.viewportWidth,
+    required this.cache,
   });
 
+  final EpgHeaderLayout layout;
   final List<EpgServiceGuide> services;
   final Map<int, List<int>> logos;
   final EpgZoomMetrics metrics;
+  final ScrollController gridController;
+  final double viewportWidth;
+  final EpgGridCache cache;
+
+  @override
+  State<_ChannelHeader> createState() => _ChannelHeaderState();
+}
+
+class _ChannelHeaderState extends State<_ChannelHeader> {
+  @override
+  void initState() {
+    super.initState();
+    widget.gridController.addListener(_onScroll);
+  }
+
+  @override
+  void didUpdateWidget(_ChannelHeader oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.gridController != widget.gridController) {
+      oldWidget.gridController.removeListener(_onScroll);
+      widget.gridController.addListener(_onScroll);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.gridController.removeListener(_onScroll);
+    super.dispose();
+  }
+
+  void _onScroll() {
+    if (mounted) setState(() {});
+  }
 
   @override
   Widget build(BuildContext context) {
+    final services = widget.services;
+    final logos = widget.logos;
+    final metrics = widget.metrics;
+    final gridController = widget.gridController;
+    final viewportWidth = widget.viewportWidth;
+    final cache = widget.cache;
     final theme = Theme.of(context);
     return SizedBox(
-      height: _headerHeight,
-      child: Row(
-        children: [
-          for (final service in services)
-            SizedBox(
-              width: metrics.channelWidth,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    if (logos[service.channel.serviceId] != null)
-                      SizedBox(
-                        height: 24,
-                        child: Image.memory(
-                          Uint8List.fromList(logos[service.channel.serviceId]!),
-                          fit: BoxFit.contain,
-                        ),
-                      ),
-                    Text(
-                      service.channel.serviceName,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        fontSize: metrics.headerFontSize,
-                      ),
-                      textAlign: TextAlign.center,
+      height: widget.layout.channelHeaderHeight,
+      child: Builder(
+        builder: (context) {
+          final offset = gridController.hasClients
+              ? gridController.offset
+              : 0.0;
+          final range = epgVisibleColumnRange(
+            offset: offset,
+            viewportWidth: viewportWidth,
+            columnWidth: metrics.channelWidth,
+            columnCount: services.length,
+          );
+          return Row(
+            children: [
+              SizedBox(width: range.first * metrics.channelWidth),
+              for (var i = range.first; i < range.lastExclusive; i++)
+                SizedBox(
+                  width: metrics.channelWidth,
+                  child: Padding(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: widget.layout.compact ? 2 : 4,
                     ),
-                  ],
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        if (cache.logoBytes(
+                              logos,
+                              services[i].channel.serviceId,
+                            ) !=
+                            null)
+                          ChannelLogoPlate(
+                            bytes: cache.logoBytes(
+                              logos,
+                              services[i].channel.serviceId,
+                            )!,
+                            width: metrics.channelWidth - 12,
+                            height: widget.layout.channelLogoHeight,
+                          ),
+                        Text(
+                          services[i].channel.serviceName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            fontSize: metrics.headerFontSize,
+                          ),
+                          textAlign: TextAlign.center,
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
+              SizedBox(
+                width:
+                    (services.length - range.lastExclusive) *
+                    metrics.channelWidth,
               ),
-            ),
-        ],
+            ],
+          );
+        },
       ),
     );
   }
 }
 
-class _TimeRuler extends StatelessWidget {
-  const _TimeRuler({required this.controller, required this.metrics});
+class _TimeRuler extends StatefulWidget {
+  const _TimeRuler({
+    required this.controller,
+    required this.metrics,
+    required this.timelineStart,
+    required this.firstDay,
+    required this.dayCount,
+  });
 
   final ScrollController controller;
   final EpgZoomMetrics metrics;
 
+  /// The continuous axis's start instant (plan 189.3).
+  final DateTime timelineStart;
+
+  /// The JST calendar date of the timeline's first day
+  /// (as UTC fields), for the midnight date labels.
+  final DateTime firstDay;
+  final int dayCount;
+
+  @override
+  State<_TimeRuler> createState() => _TimeRulerState();
+}
+
+class _TimeRulerState extends State<_TimeRuler> {
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_onScroll);
+  }
+
+  @override
+  void didUpdateWidget(_TimeRuler oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.removeListener(_onScroll);
+      widget.controller.addListener(_onScroll);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_onScroll);
+    super.dispose();
+  }
+
+  void _onScroll() {
+    if (mounted) setState(() {});
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final metrics = widget.metrics;
+    final totalHours = widget.dayCount * 24;
     return SingleChildScrollView(
-      controller: controller,
+      controller: widget.controller,
       physics: const NeverScrollableScrollPhysics(),
       child: SizedBox(
-        height: 24 * 60 * metrics.pxPerMinute,
-        child: Stack(
-          children: [
-            for (var hour = 0; hour < 24; hour++)
-              Positioned(
-                top: hour * 60 * metrics.pxPerMinute + 2,
-                left: 0,
-                right: 0,
-                child: Text(
-                  '$hour',
-                  textAlign: TextAlign.center,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    fontSize: metrics.timeFontSize,
+        height: totalHours * 60 * metrics.pxPerMinute,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            // Only the hours near the viewport are built,
+            // like the grid itself: the ruler's height is
+            // the whole timeline, its labels are a window.
+            final offset = widget.controller.hasClients
+                ? widget.controller.offset
+                : 0.0;
+            final windowMinutes = constraints.maxHeight > 0
+                ? constraints.maxHeight / metrics.pxPerMinute
+                : 240.0;
+            var firstHour = (offset / metrics.pxPerMinute / 60).floor() - 1;
+            if (firstHour < 0) firstHour = 0;
+            var lastHour =
+                ((offset / metrics.pxPerMinute + windowMinutes) / 60).ceil() +
+                1;
+            if (lastHour > totalHours) lastHour = totalHours;
+            return Stack(
+              children: [
+                for (var hour = firstHour; hour < lastHour; hour++)
+                  Positioned(
+                    top: hour * 60 * metrics.pxPerMinute + 2,
+                    left: 0,
+                    right: 0,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (hour % 24 == 0)
+                          Text(
+                            '${widget.firstDay.add(Duration(days: hour ~/ 24)).month}/'
+                            '${widget.firstDay.add(Duration(days: hour ~/ 24)).day}',
+                            textAlign: TextAlign.center,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              fontSize: metrics.timeFontSize,
+                              fontWeight: FontWeight.bold,
+                              color: theme.colorScheme.primary,
+                            ),
+                          ),
+                        Text(
+                          '${hour % 24}',
+                          textAlign: TextAlign.center,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            fontSize: metrics.timeFontSize,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-              ),
-          ],
+              ],
+            );
+          },
         ),
       ),
     );
   }
 }
 
-class _DayGrid extends StatelessWidget {
+class _DayGrid extends StatefulWidget {
   const _DayGrid({
     required this.reg,
+    required this.guide,
     required this.reservedIndex,
     required this.reservedStyle,
     required this.metrics,
@@ -1084,12 +1498,18 @@ class _DayGrid extends StatelessWidget {
     required this.hiddenGenres,
     required this.onWatchEvent,
     required this.onDeleteReserved,
-    required this.dayStart,
-    required this.dayEnd,
+    required this.timelineStart,
+    required this.timelineEnd,
     required this.controller,
+    required this.gridController,
+    required this.viewportWidth,
+    required this.viewportHeight,
+    required this.cache,
+    this.initialWindowStart,
   });
 
   final RegisteredNasne reg;
+  final EpgGuide guide;
   final EpgReservedIndex reservedIndex;
   final EpgReservedStyle reservedStyle;
   final EpgZoomMetrics metrics;
@@ -1100,86 +1520,224 @@ class _DayGrid extends StatelessWidget {
   /// Deletes the reservation covering a guide event
   /// (plan 124); wired by the screen to the device.
   final Future<void> Function(RecordSchedule schedule) onDeleteReserved;
-  final DateTime dayStart;
-  final DateTime dayEnd;
+
+  /// The continuous axis's range (plan 189.3): tiles are
+  /// placed by their absolute offset from [timelineStart]
+  /// and clamped only at the axis's ends.
+  final DateTime timelineStart;
+  final DateTime timelineEnd;
   final ScrollController controller;
+  final ScrollController gridController;
+  final double viewportWidth;
+  final double viewportHeight;
+  final EpgGridCache cache;
+
+  /// Before the initial scroll-to-now lands, the window
+  /// also covers this instant (now minus two hours) so
+  /// the on-air tiles exist in the first frame instead
+  /// of appearing only after the jump rebuilds.
+  final DateTime? initialWindowStart;
+
+  @override
+  State<_DayGrid> createState() => _DayGridState();
+}
+
+class _DayGridState extends State<_DayGrid> {
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_onScroll);
+    widget.gridController.addListener(_onScroll);
+  }
+
+  @override
+  void didUpdateWidget(_DayGrid oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.removeListener(_onScroll);
+      widget.controller.addListener(_onScroll);
+    }
+    if (oldWidget.gridController != widget.gridController) {
+      oldWidget.gridController.removeListener(_onScroll);
+      widget.gridController.addListener(_onScroll);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_onScroll);
+    widget.gridController.removeListener(_onScroll);
+    super.dispose();
+  }
+
+  void _onScroll() {
+    if (mounted) setState(() {});
+  }
 
   @override
   Widget build(BuildContext context) {
-    final dayHeight = 24 * 60 * metrics.pxPerMinute;
-    final isToday =
-        _EpgScreenState._jstDateOf(DateTime.now()) ==
-        _EpgScreenState._jstDateOf(dayStart);
-    final nowOffset = isToday
-        ? DateTime.now().difference(dayStart).inMinutes * metrics.pxPerMinute
+    final reg = widget.reg;
+    final guide = widget.guide;
+    final reservedIndex = widget.reservedIndex;
+    final reservedStyle = widget.reservedStyle;
+    final metrics = widget.metrics;
+    final services = widget.services;
+    final hiddenGenres = widget.hiddenGenres;
+    final onWatchEvent = widget.onWatchEvent;
+    final onDeleteReserved = widget.onDeleteReserved;
+    final timelineStart = widget.timelineStart;
+    final timelineEnd = widget.timelineEnd;
+    final controller = widget.controller;
+    final gridController = widget.gridController;
+    final viewportWidth = widget.viewportWidth;
+    final viewportHeight = widget.viewportHeight;
+    final cache = widget.cache;
+    final totalMinutes = timelineEnd.difference(timelineStart).inMinutes;
+    final totalHours = totalMinutes ~/ 60;
+    final timelineHeight = totalMinutes * metrics.pxPerMinute;
+    final now = DateTime.now();
+    final nowOffset = (now.isAfter(timelineStart) && now.isBefore(timelineEnd))
+        ? now.difference(timelineStart).inMinutes * metrics.pxPerMinute
         : null;
     return SingleChildScrollView(
       controller: controller,
       child: SizedBox(
-        height: dayHeight,
-        child: Stack(
-          children: [
-            // Hour gridlines.
-            for (var hour = 0; hour <= 24; hour++)
-              Positioned(
-                top: hour * 60 * metrics.pxPerMinute,
-                left: 0,
-                right: 0,
-                child: const Divider(height: 1),
-              ),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
+        height: timelineHeight,
+        child: Builder(
+          builder: (context) {
+            // 2D virtualisation (epg_grid_cache.dart):
+            // build only the columns and the time window
+            // near the viewport, with an hour of overscan
+            // vertically and one column horizontally. The
+            // spacers keep every built cell at its O(1)
+            // position in the full-size grid.
+            final offsetX = gridController.hasClients
+                ? gridController.offset
+                : 0.0;
+            final offsetY = controller.hasClients ? controller.offset : 0.0;
+            final range = epgVisibleColumnRange(
+              offset: offsetX,
+              viewportWidth: viewportWidth,
+              columnWidth: metrics.channelWidth,
+              columnCount: services.length,
+            );
+            final windowMinutes = viewportHeight > 0
+                ? viewportHeight / metrics.pxPerMinute
+                : 240.0;
+            final windowStart = timelineStart.add(
+              Duration(minutes: (offsetY / metrics.pxPerMinute - 60).floor()),
+            );
+            var windowEnd = windowStart.add(
+              Duration(minutes: (windowMinutes + 120).ceil()),
+            );
+            var effectiveStart = windowStart;
+            final initial = widget.initialWindowStart;
+            if (initial != null) {
+              if (initial.isBefore(effectiveStart)) {
+                effectiveStart = initial;
+              }
+              final initialEnd = initial.add(const Duration(hours: 6));
+              if (initialEnd.isAfter(windowEnd)) windowEnd = initialEnd;
+            }
+            final firstHour = math.max(
+              0,
+              effectiveStart.difference(timelineStart).inMinutes ~/ 60,
+            );
+            final lastHour = math.min(
+              totalHours,
+              (windowEnd.difference(timelineStart).inMinutes / 60).ceil(),
+            );
+            return Stack(
               children: [
-                for (var i = 0; i < services.length; i++)
-                  SizedBox(
-                    width: metrics.channelWidth,
-                    height: dayHeight,
-                    child: Stack(
-                      children: [
-                        for (final event in services[i].events.where(
-                          (e) =>
-                              e.end.isAfter(dayStart) &&
-                              e.start.isBefore(dayEnd),
-                        ))
-                          _EventTile(
-                            key: ValueKey(
-                              '${services[i].channel.serviceId}-${event.eventId}-${event.start}',
-                            ),
-                            event: event,
-                            channel: services[i].channel,
-                            channelName: services[i].channel.serviceName,
-                            reg: reg,
-                            dayStart: dayStart,
-                            suppressed: epgGenreSuppressed(
-                              event.genreLevel1,
-                              hiddenGenres,
-                            ),
-                            reserved: reservedIndex.isReserved(
-                              services[i].channel,
-                              event,
-                            ),
-                            reservedStyle: reservedStyle,
-                            metrics: metrics,
-                            reservedSchedule: reservedIndex.scheduleFor(
-                              services[i].channel,
-                              event,
-                            ),
-                            onDeleteReserved: onDeleteReserved,
-                            onWatch: () => onWatchEvent(services[i].channel),
-                          ),
-                      ],
+                for (var hour = firstHour; hour <= lastHour; hour++)
+                  Positioned(
+                    top: hour * 60 * metrics.pxPerMinute,
+                    left: 0,
+                    right: 0,
+                    // Day boundaries (JST midnights after
+                    // the first day) are drawn stronger
+                    // than the hour lines, so the date
+                    // change reads while scrolling across
+                    // it (plan 189.3).
+                    child: epgIsMidnightHour(hour)
+                        ? Container(
+                            height: 2,
+                            color: Theme.of(context).colorScheme.primary
+                                .withValues(alpha: 0.6),
+                          )
+                        : const Divider(height: 1),
+                  ),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SizedBox(width: range.first * metrics.channelWidth),
+                    for (var i = range.first; i < range.lastExclusive; i++)
+                      SizedBox(
+                        width: metrics.channelWidth,
+                        height: timelineHeight,
+                        child: Stack(
+                          children: [
+                            for (final event in epgVisibleEvents(
+                              cache.timelineEventsFor(
+                                guide,
+                                i,
+                                services[i],
+                                timelineStart,
+                                timelineEnd,
+                              ),
+                              effectiveStart,
+                              windowEnd,
+                            ))
+                              _EventTile(
+                                key: ValueKey(
+                                  '${services[i].channel.serviceId}-${event.eventId}-${event.start}',
+                                ),
+                                event: event,
+                                channel: services[i].channel,
+                                channelName: services[i].channel.serviceName,
+                                reg: reg,
+                                timelineStart: timelineStart,
+                                totalMinutes: totalMinutes,
+                                suppressed: epgGenreSuppressed(
+                                  event.genreLevel1,
+                                  hiddenGenres,
+                                ),
+                                reserved: reservedIndex.isReserved(
+                                  services[i].channel,
+                                  event,
+                                ),
+                                reservedStyle: reservedStyle,
+                                metrics: metrics,
+                                reservedSchedule: reservedIndex.scheduleFor(
+                                  services[i].channel,
+                                  event,
+                                ),
+                                onDeleteReserved: onDeleteReserved,
+                                onWatch: () =>
+                                    onWatchEvent(services[i].channel),
+                              ),
+                          ],
+                        ),
+                      ),
+                    SizedBox(
+                      width:
+                          (services.length - range.lastExclusive) *
+                          metrics.channelWidth,
                     ),
+                  ],
+                ),
+                if (nowOffset != null &&
+                    nowOffset >= 0 &&
+                    nowOffset <= timelineHeight)
+                  Positioned(
+                    top: nowOffset,
+                    left: 0,
+                    right: 0,
+                    child: Container(height: 2, color: Colors.red),
                   ),
               ],
-            ),
-            if (nowOffset != null && nowOffset >= 0 && nowOffset <= dayHeight)
-              Positioned(
-                top: nowOffset,
-                left: 0,
-                right: 0,
-                child: Container(height: 2, color: Colors.red),
-              ),
-          ],
+            );
+          },
         ),
       ),
     );
@@ -1193,7 +1751,8 @@ class _EventTile extends StatelessWidget {
     required this.channel,
     required this.channelName,
     required this.reg,
-    required this.dayStart,
+    required this.timelineStart,
+    required this.totalMinutes,
     required this.suppressed,
     required this.reserved,
     required this.reservedStyle,
@@ -1207,7 +1766,13 @@ class _EventTile extends StatelessWidget {
   final Channel channel;
   final String channelName;
   final RegisteredNasne reg;
-  final DateTime dayStart;
+
+  /// The continuous axis's start and length (plan 189.3):
+  /// the tile is placed by its absolute offset and clamped
+  /// only at the axis's ends, so a midnight-crossing event
+  /// stays one full tile.
+  final DateTime timelineStart;
+  final int totalMinutes;
 
   /// The event's genre is one the viewer marked as not
   /// watched (plan 95): the tile paints as a blank of plain
@@ -1248,10 +1813,15 @@ class _EventTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final startMin = math.max(0, event.start.difference(dayStart).inMinutes);
-    final endMin = math.min(24 * 60, event.end.difference(dayStart).inMinutes);
-    final top = startMin * metrics.pxPerMinute;
-    final height = math.max(10, (endMin - startMin) * metrics.pxPerMinute - 1);
+    final geometry = epgTimelineTileGeometry(
+      timelineStart: timelineStart,
+      eventStart: event.start,
+      eventEnd: event.end,
+      pxPerMinute: metrics.pxPerMinute,
+      totalMinutes: totalMinutes,
+    );
+    final top = geometry.topPx;
+    final height = geometry.heightPx;
     final title = event.title;
     // The title's broadcast marks (字 / 再 / ...), shown
     // as miniature badges on the time line; the title

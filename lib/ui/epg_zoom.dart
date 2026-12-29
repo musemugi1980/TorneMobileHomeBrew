@@ -82,11 +82,14 @@ EpgZoomMetrics computeEpgZoomMetrics(double zoomScale) {
 double computeZoomAnchoredOffset({
   required double currentOffset,
   required double focalCoord,
+  double? focalCoordAtStart,
   required double oldUnit,
   required double newUnit,
   required double maxScrollExtent,
 }) {
   if (oldUnit <= 0 || newUnit <= 0) return currentOffset;
-  final target = (currentOffset + focalCoord) * newUnit / oldUnit - focalCoord;
+  final startFocal = focalCoordAtStart ?? focalCoord;
+  final target =
+      (currentOffset + startFocal) * newUnit / oldUnit - focalCoord;
   return target.clamp(0, maxScrollExtent).toDouble();
 }

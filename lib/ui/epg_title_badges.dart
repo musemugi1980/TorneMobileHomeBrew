@@ -118,7 +118,23 @@ final RegExp _markTokenPattern = RegExp(
 
 /// Separates the broadcast marks out of [rawTitle] (see
 /// the library comment for the rules).
+/// Bounded memo for [parseBroadcastTitleBadges]: the
+/// guide grid re-parses every visible tile title on each
+/// scroll rebuild. Keyed by the raw title itself, so it
+/// can never serve a stale parse; cleared wholesale when
+/// it grows past the bound.
+final Map<String, ParsedBroadcastTitle> _parseCache = {};
+
 ParsedBroadcastTitle parseBroadcastTitleBadges(String rawTitle) {
+  final cached = _parseCache[rawTitle];
+  if (cached != null) return cached;
+  final parsed = _parseBroadcastTitleBadgesUncached(rawTitle);
+  if (_parseCache.length >= 512) _parseCache.clear();
+  _parseCache[rawTitle] = parsed;
+  return parsed;
+}
+
+ParsedBroadcastTitle _parseBroadcastTitleBadgesUncached(String rawTitle) {
   final inlineMarks = <BroadcastInlineMark>[];
   final attributeMarks = <String>[];
   final inlineSeen = <BroadcastInlineMark>{};

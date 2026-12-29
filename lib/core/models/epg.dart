@@ -50,7 +50,9 @@ class EpgEvent {
   /// Extended-event free text (descriptor 0x4E trailing part).
   final String? extendedText;
 
-  /// Content descriptor (0x54) genre nibbles, when present.
+  /// Content descriptor (0x54) genre nibbles, when present:
+  /// the descriptor's primary genre (the first entry that is
+  /// not an extension entry, plan 188).
   final int? genreLevel1;
   final int? genreLevel2;
 }

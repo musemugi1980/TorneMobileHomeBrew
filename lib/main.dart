@@ -16,6 +16,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'app/android_sdk.dart';
 import 'app/bootstrap.dart';
+import 'app/health_monitor.dart';
 import 'app/variant.dart';
 import 'core/diagnostics.dart';
 import 'ui/widgets.dart';
@@ -60,6 +61,13 @@ Future<void> runTmhbApp(AppVariant variant) async {
   // runs with every TV behaviour silently inert (plan 133), so
   // a field log has to be able to identify such a build.
   diagLog(DiagCategory.playback, 'app started: variant ${variant.name}');
+  // Periodic health monitoring (fork mod.16 import):
+  // instantiate once at startup so a stored opt-in
+  // restores its foreground cadence and re-syncs the
+  // Android background schedule without waiting for the
+  // settings screen. Off by default; this read alone
+  // starts no check until the stored config says so.
+  container.read(nasneHealthProvider);
   runApp(
     UncontrolledProviderScope(container: container, child: const TmhbApp()),
   );

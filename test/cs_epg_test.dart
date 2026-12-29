@@ -120,6 +120,33 @@ void main() {
       expect(withGenre, 9172);
     });
 
+    test('extension-first content descriptors resolve to the '
+        'standard genre (plan 188)', () {
+      // The capture-side summary counted only the first
+      // content-descriptor entry and so reported 映画 = 106
+      // events: CS broadcasters prepend an extension entry
+      // (level 1 = 0xE) ahead of the standard genre entry.
+      // Resolving the primary genre as the first non-extension
+      // entry recovers those events.
+      final guide = parseEpgGuide(plain, channels, broadcastingType: 4);
+      final events = guide.services.expand((s) => s.events).toList();
+      expect(events.where((e) => e.genreLevel1 == 6), hasLength(447));
+      expect(events.where((e) => e.genreLevel1 == 1), hasLength(801));
+      expect(events.where((e) => e.genreLevel1 == 14), isEmpty);
+      final byId = {for (final s in guide.services) s.channel.serviceId: s};
+      // 東映チャンネル: 37 of its 163 events are films whose
+      // descriptor opens with the extension entry.
+      expect(
+        byId[218]!.events.where((e) => e.genreLevel1 == 6),
+        hasLength(37),
+      );
+      // ザ・シネマ: every film (91) sat behind an extension entry.
+      expect(
+        byId[227]!.events.where((e) => e.genreLevel1 == 6),
+        hasLength(91),
+      );
+    });
+
     test('the 0x60..0x6f family carries about 42% of the events', () {
       // The same plaintext parsed for terrestrial-typed channels
       // — whose section gate stays shut for the other-TS family —

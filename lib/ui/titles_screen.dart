@@ -68,6 +68,7 @@ import '../app/providers.dart';
 import '../app/state.dart';
 import '../app/variant.dart';
 import '../core/core.dart';
+import 'channel_badge.dart';
 import 'epg_title_badges.dart';
 import 'error_messages.dart';
 import 'format.dart';
@@ -76,11 +77,13 @@ import 'pixela_titles_screen.dart';
 import 'playback_launcher.dart';
 import 'player_chase_policy.dart';
 import 'player_next_episode_policy.dart';
+import 'player_playlist_policy.dart';
 import 'player_screen.dart';
 import 'title_list_filter.dart';
 import 'title_selection_policy.dart';
 import 'schedules_screen.dart' show twoPaneBreakpoint;
 import 'tv_focus.dart';
+import 'tv_long_press.dart';
 import 'widgets.dart';
 
 /// The resume start a title offers (plan 86): the position the
@@ -531,13 +534,30 @@ class _TitleListState extends ConsumerState<_TitleList> {
   String? _genre;
   bool _unwatchedOnly = false;
 
-  /// Multi-selection for a bulk deletion (see
-  /// title_selection_policy.dart): while [_selecting] the
-  /// rows carry checkboxes instead of thumbnails and a
+  /// Multi-selection, shared by the bulk deletion and
+  /// continuous playback (see title_selection_policy.dart
+  /// and player_playlist_policy.dart): while [_selecting]
+  /// the rows carry checkboxes instead of thumbnails and a
   /// tap toggles the title's membership in [_selectedIds]
-  /// instead of opening its detail.
+  /// instead of opening its detail. What a selected title
+  /// may undergo is each action's own rule, validated at
+  /// each action's start.
   bool _selecting = false;
   final Set<String> _selectedIds = {};
+
+  /// A continuous-playlist start is in flight: the first
+  /// title's session takes a second or more to begin, and
+  /// a second tap in that window must not start a second
+  /// playlist (the same re-entrancy guard as the detail
+  /// view's playback start, plan 35).
+  bool _playlistStarting = false;
+
+  /// The playlist title currently on screen, tracked so
+  /// the player's resume report — a single sink fixed when
+  /// the screen is built — lands on the title actually
+  /// being watched as the queue advances. Set at the
+  /// playlist's start and by each advance's starter.
+  RecordedTitle? _playlistCurrent;
 
   @override
   void dispose() {
@@ -565,7 +585,7 @@ class _TitleListState extends ConsumerState<_TitleList> {
             ),
             ListTile(
               leading: const Icon(Icons.checklist),
-              title: const Text('複数選択して一括削除'),
+              title: const Text('複数選択'),
               onTap: () => Navigator.of(sheetContext).pop('select'),
             ),
             ListTile(
@@ -602,16 +622,16 @@ class _TitleListState extends ConsumerState<_TitleList> {
   }
 
   /// Enters multi-selection, with [first] already
-  /// selected when it may be deleted. A first title that
-  /// is excluded (protected / recording) still opens the
+  /// selected when it may be picked at all. A first title
+  /// that is excluded (still recording) still opens the
   /// mode — the viewer picked the entry — and is told why
   /// that title is not among the selected.
   void _enterSelection(RecordedTitle first) {
     setState(() {
       _selecting = true;
-      if (titleBulkDeletable(first)) _selectedIds.add(first.id);
+      if (titleSelectionEligible(first)) _selectedIds.add(first.id);
     });
-    final reason = titleBulkDeleteExclusionReason(first);
+    final reason = titleSelectionExclusionReason(first);
     if (reason != null) showSnack(context, reason);
   }
 
@@ -623,11 +643,11 @@ class _TitleListState extends ConsumerState<_TitleList> {
   }
 
   /// Toggles one title's membership. An excluded title
-  /// (protected / recording) never joins; the tap answers
-  /// with the reason instead of a silent no-op.
+  /// (still recording) never joins; the tap answers with
+  /// the reason instead of a silent no-op.
   void _toggleSelection(RecordedTitle title) {
-    if (!titleBulkDeletable(title)) {
-      final reason = titleBulkDeleteExclusionReason(title);
+    if (!titleSelectionEligible(title)) {
+      final reason = titleSelectionExclusionReason(title);
       if (reason != null) showSnack(context, reason);
       return;
     }
@@ -636,13 +656,13 @@ class _TitleListState extends ConsumerState<_TitleList> {
     });
   }
 
-  /// Selects every deletable title in the current view
+  /// Selects every selectable title in the current view
   /// (the filter and sort in force): "all" means all of
   /// what the viewer is looking at, never the whole
   /// library behind a filter.
   void _selectAllInView(List<RecordedTitle> view) {
     setState(() {
-      _selectedIds.addAll(view.where(titleBulkDeletable).map((t) => t.id));
+      _selectedIds.addAll(view.where(titleSelectionEligible).map((t) => t.id));
     });
   }
 
@@ -675,6 +695,123 @@ class _TitleListState extends ConsumerState<_TitleList> {
       skipped: skipped,
     );
     if (mounted) _exitSelection();
+  }
+
+  /// Starts continuous playback of the selected titles
+  /// (plan 190; see player_playlist_policy.dart): the queue
+  /// is the selected titles in the current view's order,
+  /// snapshotted here, and the player advances through it
+  /// on the next-episode mechanism with the playlist's own
+  /// starter — the series autoplay is not consulted, and
+  /// nothing is appended after the queue's last title.
+  /// Every queued title starts at its head (no resume).
+  Future<void> _playSelected(List<RecordedTitle> view) async {
+    if (_playlistStarting) return;
+    final queue = continuousPlaylistQueue(
+      view: view,
+      selectedIds: _selectedIds,
+    );
+    if (queue.isEmpty) {
+      showSnack(context, '連続再生できるタイトルがありません');
+      return;
+    }
+    final engine = ref.read(deviceServicesProvider(widget.reg)).playback;
+    if (!engine.isSupported) {
+      await showPlaybackUnsupportedDialog(context, subject: '録画の再生');
+      return;
+    }
+    final first = queue.first;
+    if (first.res.isEmpty) {
+      showSnack(context, '再生可能なコンテンツがありません');
+      return;
+    }
+    final diag = ref.read(diagLogProvider);
+    final notQueued = _selectedIds.length - queue.length;
+    if (notQueued > 0) {
+      // Selected titles the current view no longer shows,
+      // or that started recording after being selected:
+      // named in count, never silently dropped.
+      showSnack(context, '選択中の $notQueued 件は連続再生に含まれません');
+    }
+    diag(
+      DiagCategory.continuousPlay,
+      'playlist: starting ${queue.length} titles in list order, '
+      'first "${first.title}"',
+    );
+    final quality = ref.read(playbackQualityProvider);
+    final res = first.res.resForPreferredQuality(quality) ?? first.res.first;
+    setState(() => _playlistStarting = true);
+    _playlistCurrent = first;
+    try {
+      await startPlaybackAndShowPlayer(
+        context: context,
+        ref: ref,
+        start: () => engine.startPlayback(first, res),
+        buildPlayer: (session) => PlayerScreen(
+          title: first.title,
+          session: session,
+          currentEpisode: first,
+          continuousPlaylist: true,
+          nextEpisode: continuousPlaylistFollowing(queue, first),
+          onPlayNextEpisode: (episode) => _startPlaylistTitle(queue, episode),
+          onEpisodeCompleted: (finished) => reportResumePosition(
+            ref: ref,
+            reg: widget.reg,
+            titleId: finished.id,
+            position: Duration.zero,
+          ),
+          onResumePosition: (position) => reportResumePosition(
+            ref: ref,
+            reg: widget.reg,
+            titleId: (_playlistCurrent ?? first).id,
+            position: position,
+          ),
+        ),
+        unsupportedSubject: '録画の再生',
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _playlistStarting = false);
+        _exitSelection();
+      }
+    }
+  }
+
+  /// The playlist's next-title starter: begins [episode]
+  /// at its head with the saved playback quality and
+  /// resolves the title after it in the snapshotted queue,
+  /// so the chain advances without re-reading the list.
+  /// Null when the title cannot be started — the advance
+  /// then does not happen and the finished title's screen
+  /// state stands, as with a failed next episode.
+  Future<NextEpisodePlayback?> _startPlaylistTitle(
+    List<RecordedTitle> queue,
+    RecordedTitle episode,
+  ) async {
+    final diag = ref.read(diagLogProvider);
+    if (episode.res.isEmpty) {
+      diag(
+        DiagCategory.continuousPlay,
+        'playlist: "${episode.title}" has no playable res; advance stops',
+      );
+      return null;
+    }
+    final engine = ref.read(deviceServicesProvider(widget.reg)).playback;
+    if (!engine.isSupported) return null;
+    final quality = ref.read(playbackQualityProvider);
+    final res = episode.res.resForPreferredQuality(quality) ?? episode.res.first;
+    final session = await engine.startPlayback(episode, res);
+    _playlistCurrent = episode;
+    final index = queue.indexWhere((t) => t.id == episode.id);
+    diag(
+      DiagCategory.continuousPlay,
+      'playlist: started ${index + 1}/${queue.length} "${episode.title}"',
+    );
+    return NextEpisodePlayback(
+      session: session,
+      title: episode,
+      followingEpisode: continuousPlaylistFollowing(queue, episode),
+    );
   }
 
   void _clearFilters() {
@@ -847,10 +984,18 @@ class _TitleListState extends ConsumerState<_TitleList> {
         if (_selecting)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-            child: Row(
+            // A Wrap, not a Row: with the continuous-play
+            // entry beside the deletion (plan 190) the bar's
+            // actions no longer fit one line on a narrow
+            // (phone portrait) width, and the overflow cut
+            // the delete button off screen. Wrapping keeps
+            // every action reachable at any width.
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 Text('${_selectedIds.length} 件を選択中'),
-                const Spacer(),
                 TextButton(
                   onPressed: () => _selectAllInView(view),
                   child: const Text('表示中を全選択'),
@@ -858,6 +1003,12 @@ class _TitleListState extends ConsumerState<_TitleList> {
                 TextButton(
                   onPressed: _exitSelection,
                   child: const Text('キャンセル'),
+                ),
+                OutlinedButton(
+                  onPressed: _selectedIds.isEmpty || _playlistStarting
+                      ? null
+                      : () => _playSelected(view),
+                  child: const Text('連続再生'),
                 ),
                 FilledButton(
                   onPressed: _selectedIds.isEmpty
@@ -955,16 +1106,40 @@ class _TitleListState extends ConsumerState<_TitleList> {
             leading: _selecting
                 ? Checkbox(
                     value: _selectedIds.contains(t.id),
-                    onChanged: titleBulkDeletable(t)
+                    onChanged: titleSelectionEligible(t)
                         ? (_) => _toggleSelection(t)
                         : null,
                   )
                 : _TitleLeading(reg: reg, title: t),
             title: BroadcastTitleRow(title: t.title),
-            subtitle: Text(
-              '${t.scheduledStart != null ? formatDateTimeJst(t.scheduledStart!) : ''}'
-              '${t.scheduledDurationSeconds != null ? ' (${formatDurationSeconds(t.scheduledDurationSeconds!)})' : ''}'
-              '${t.channelName != null ? ' ${t.channelName}' : ''}',
+            // Station identity first (logo + 3-digit
+            // number, channel_badge.dart), then the
+            // broadcast date/time; attribute badges ride
+            // the title row above (epg_title_badges.dart).
+            subtitle: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    ChannelIdentity(reg: reg, channel: t.channel),
+                    if (t.channelName != null) ...[
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          t.channelName!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+                Text(
+                  '${t.scheduledStart != null ? formatDateTimeJst(t.scheduledStart!) : ''}'
+                  '${t.scheduledDurationSeconds != null ? ' (${formatDurationSeconds(t.scheduledDurationSeconds!)})' : ''}',
+                ),
+              ],
             ),
             trailing: Row(
               mainAxisSize: MainAxisSize.min,
@@ -992,9 +1167,16 @@ class _TitleListState extends ConsumerState<_TitleList> {
           // only listens for the secondary button, so
           // the tile's own gestures are untouched.
           if (_selecting) return tile;
-          return GestureDetector(
-            onSecondaryTap: () => _showTitleQuickMenu(t),
-            child: tile,
+          // Fire TV: select long-press / menu key opens
+          // the same quick menu (tv_long_press.dart); a
+          // short select activates the row on release.
+          return TvLongPressMenu(
+            onActivate: () => widget.onSelect(t, twoPane),
+            onMenu: () => _showTitleQuickMenu(t),
+            child: GestureDetector(
+              onSecondaryTap: () => _showTitleQuickMenu(t),
+              child: tile,
+            ),
           );
         }
 
@@ -1108,7 +1290,9 @@ class _TitleLeading extends ConsumerWidget {
         bytes,
         width: 64,
         height: 36,
-        fit: BoxFit.cover,
+        // The 360x240 frame is anamorphic 16:9: stretch
+        // it back instead of cropping the sides away.
+        fit: isNasneAnamorphicThumbnailBmp(bytes) ? BoxFit.fill : BoxFit.cover,
         errorBuilder: (_, _, _) => fallback,
       ),
     );
@@ -1136,7 +1320,9 @@ class _TitleThumbnailBanner extends ConsumerWidget {
     if (bytes == null) return const SizedBox.shrink();
     final image = Image.memory(
       bytes,
-      fit: BoxFit.cover,
+      // Anamorphic 360x240 -> 16:9 stretch (see
+      // _TitleLeading); other images keep cover.
+      fit: isNasneAnamorphicThumbnailBmp(bytes) ? BoxFit.fill : BoxFit.cover,
       errorBuilder: (_, _, _) => const SizedBox.shrink(),
     );
     return Padding(
@@ -1253,19 +1439,19 @@ class TitleDetailView extends ConsumerStatefulWidget {
 }
 
 class _TitleDetailViewState extends ConsumerState<TitleDetailView> {
-  /// Playback quality choice (plan 33): false = the title's
-  /// original resource (DR / 3倍), true = the mobile transcode.
-  /// The visit starts from the saved quality
-  /// (playbackQualityProvider) and a change here writes back
-  /// to it, so the choice carries to the next viewing. Null
-  /// until the viewer touches the choice on this visit — the
-  /// saved value, including its asynchronous restore, shows
-  /// through meanwhile.
-  bool? _useMobileChoice;
+  /// Playback quality choice (plan 33; explicit DR / 3倍 /
+  /// モバイル since the KAI fork import). The visit starts
+  /// from the saved quality (playbackQualityProvider) and a
+  /// change here writes back to it, so the choice carries to
+  /// the next viewing. Null until the viewer touches the
+  /// choice on this visit — the saved value, including its
+  /// asynchronous restore, shows through meanwhile.
+  PlaybackQuality? _qualityChoice;
 
   /// The quality in effect on this visit: this screen's own
   /// choice once made, the saved quality otherwise.
-  bool get _useMobile => _useMobileChoice ?? ref.read(playbackQualityProvider);
+  PlaybackQuality get _quality =>
+      _qualityChoice ?? ref.read(playbackQualityProvider);
 
   /// A playback start is in flight (plan 35). Starting takes a
   /// second or more (credentials -> HEAD -> AKE -> proxy); the
@@ -1307,8 +1493,8 @@ class _TitleDetailViewState extends ConsumerState<TitleDetailView> {
     // once made, the saved quality otherwise. Watching the
     // saved quality rebuilds this view when its asynchronous
     // restore lands.
-    final bool useMobile =
-        _useMobileChoice ?? ref.watch(playbackQualityProvider);
+    final PlaybackQuality preferredQuality =
+        _qualityChoice ?? ref.watch(playbackQualityProvider);
     // The protection state this view shows is the loaded
     // list's: a successful toggle rewrites it there (plan 103),
     // and this view is rebuilt with the updated title.
@@ -1325,11 +1511,11 @@ class _TitleDetailViewState extends ConsumerState<TitleDetailView> {
       for (final r in t.res)
         if (r.quality != null) r.quality!,
     ];
-    final originalRes = t.originalRes;
-    final mobileRes = t.mobileRes;
-    final originalLabel = originalRes?.quality == null
-        ? '元画質'
-        : '元画質 (${resQualityLabel(originalRes!.quality)})';
+    // Only the qualities this title actually offers are
+    // presented; the saved preference resolves onto one of
+    // them (core/playback_quality.dart).
+    final availableQualities = t.res.availableQualities;
+    final effectiveQuality = t.res.effectiveQuality(preferredQuality);
     return ListView(
       padding: const EdgeInsets.all(16),
       // TV: D-pad traversal can only move to children the
@@ -1423,17 +1609,20 @@ class _TitleDetailViewState extends ConsumerState<TitleDetailView> {
           Text(t.longDescription!),
         ],
         const SizedBox(height: 24),
-        if (mobileRes != null) ...[
+        if (availableQualities.length > 1) ...[
           Text('再生画質', style: Theme.of(context).textTheme.titleSmall),
           const SizedBox(height: 8),
-          SegmentedButton<bool>(
+          SegmentedButton<PlaybackQuality>(
             segments: [
-              ButtonSegment(value: false, label: Text(originalLabel)),
-              const ButtonSegment(value: true, label: Text('モバイル')),
+              for (final quality in availableQualities)
+                ButtonSegment(
+                  value: quality,
+                  label: Text(t.res.qualityLabel(quality)),
+                ),
             ],
-            selected: {useMobile},
+            selected: {effectiveQuality!},
             onSelectionChanged: (selection) {
-              setState(() => _useMobileChoice = selection.first);
+              setState(() => _qualityChoice = selection.first);
               ref.read(playbackQualityProvider.notifier).set(selection.first);
             },
           ),
@@ -1509,8 +1698,7 @@ class _TitleDetailViewState extends ConsumerState<TitleDetailView> {
     final engine = ref.read(deviceServicesProvider(reg)).playback;
     if (!engine.isSupported) return null;
     final res =
-        (_useMobile ? episode.mobileRes : episode.originalRes) ??
-        episode.res.first;
+        episode.res.resForPreferredQuality(_quality) ?? episode.res.first;
     final session = await engine.startPlayback(episode, res);
     return NextEpisodePlayback(
       session: session,
@@ -1539,8 +1727,7 @@ class _TitleDetailViewState extends ConsumerState<TitleDetailView> {
     final next = nextChaseTitle(current: finished, titles: titles);
     if (next == null || next.res.isEmpty) return null;
     if (!services.playback.isSupported) return null;
-    final res =
-        (_useMobile ? next.mobileRes : next.originalRes) ?? next.res.first;
+    final res = next.res.resForPreferredQuality(_quality) ?? next.res.first;
     final session = await services.playback.startPlayback(next, res);
     return NextEpisodePlayback(session: session, title: next);
   }
@@ -1556,8 +1743,7 @@ class _TitleDetailViewState extends ConsumerState<TitleDetailView> {
       showSnack(context, '再生可能なコンテンツがありません');
       return;
     }
-    final res =
-        (_useMobile ? title.mobileRes : title.originalRes) ?? title.res.first;
+    final res = title.res.resForPreferredQuality(_quality) ?? title.res.first;
     // Resume (plan 86): a title the viewer stopped midway offers
     // its recorded position. Ask before starting — beginning a
     // session is the expensive step, and the choice belongs

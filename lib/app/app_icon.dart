@@ -45,13 +45,38 @@ enum AppIconChoice {
   /// so the current selection is visible in-app.
   final String previewAsset;
 
-  /// The choice stored under [id]; anything unrecognized —
-  /// including no stored value — is the default.
-  static AppIconChoice fromId(String? id) => switch (id) {
+  /// The choice for a known [id], or null for an unknown or
+  /// missing id. Platform-state parsing uses this so an
+  /// unrecognized native value cannot masquerade as the
+  /// default icon.
+  static AppIconChoice? tryFromId(String? id) => switch (id) {
+    'new' => AppIconChoice.newIcon,
     'illustration' => AppIconChoice.illustration,
     'legacy' => AppIconChoice.legacy,
-    _ => AppIconChoice.newIcon,
+    _ => null,
   };
+
+  /// The choice stored under [id]; anything unrecognized —
+  /// including no stored value — is the default.
+  static AppIconChoice fromId(String? id) =>
+      tryFromId(id) ?? AppIconChoice.newIcon;
+}
+
+/// The launcher-icon state reported by the platform.
+///
+/// Android can have zero or several activity-aliases enabled
+/// after an update, a partially completed switch, or launcher
+/// state carried over from an older build, so the state is a
+/// list rather than a single choice.
+class AppIconPlatformState {
+  const AppIconPlatformState(this.enabledChoices);
+
+  /// Choices whose launcher entry is effectively enabled.
+  final List<AppIconChoice> enabledChoices;
+
+  /// Whether exactly [choice] is enabled and nothing else is.
+  bool isExactly(AppIconChoice choice) =>
+      enabledChoices.length == 1 && enabledChoices.single == choice;
 }
 
 /// Applies an [AppIconChoice] to the platform's launcher icon.
@@ -60,10 +85,21 @@ abstract interface class AppIconSwitcher {
   /// (Android and iOS do; the desktop platforms do not).
   bool get isSupported;
 
+  /// Whether startup can read the platform's actual icon state
+  /// and repair a mismatch. Android can, through the enabled
+  /// activity-aliases. iOS is deliberately left alone here:
+  /// re-applying an alternate icon at every startup could
+  /// repeat a host refusal (for example under LiveContainer).
+  bool get supportsStartupReconcile;
+
   /// Applies [choice]. Returns whether the platform took it;
   /// false on an unsupported platform means "nothing to apply
   /// to", not a failure.
   Future<bool> apply(AppIconChoice choice);
+
+  /// The platform's actual enabled launcher choices, or null
+  /// when the platform cannot report them.
+  Future<AppIconPlatformState?> currentState();
 }
 
 /// [AppIconSwitcher] over the `com.markun.tmhb/app_icon`
@@ -90,6 +126,9 @@ class MethodChannelAppIconSwitcher implements AppIconSwitcher {
   bool get isSupported => _isAndroid || _isIOS;
 
   @override
+  bool get supportsStartupReconcile => _isAndroid;
+
+  @override
   Future<bool> apply(AppIconChoice choice) async {
     if (!isSupported) return false;
     try {
@@ -99,6 +138,22 @@ class MethodChannelAppIconSwitcher implements AppIconSwitcher {
       return false;
     } on PlatformException {
       return false;
+    }
+  }
+
+  @override
+  Future<AppIconPlatformState?> currentState() async {
+    if (!_isAndroid) return null;
+    try {
+      final raw = await _channel.invokeMethod<List<dynamic>>('getIconState');
+      if (raw == null) return null;
+      return AppIconPlatformState([
+        for (final id in raw.whereType<String>()) ?AppIconChoice.tryFromId(id),
+      ]);
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
     }
   }
 }

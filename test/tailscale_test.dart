@@ -16,6 +16,7 @@ import 'package:tmhb/app/state.dart';
 import 'package:tmhb/app/tailscale.dart';
 import 'package:tmhb/app/variant.dart';
 import 'package:tmhb/core/core.dart';
+import 'package:tmhb/ui/settings_screen.dart';
 import 'package:tmhb/ui/tailscale_guard.dart';
 
 RegisteredNasne _reg(String host) => RegisteredNasne(
@@ -130,6 +131,57 @@ void main() {
     });
   });
 
+  group('tailscaleLaunchTileVisible', () {
+    test('iOS always shows the entry, even when not detected', () {
+      expect(
+        tailscaleLaunchTileVisible(
+          isAndroid: false,
+          isIOS: true,
+          tailscaleInstalled: false,
+        ),
+        isTrue,
+      );
+      expect(
+        tailscaleLaunchTileVisible(
+          isAndroid: false,
+          isIOS: true,
+          tailscaleInstalled: true,
+        ),
+        isTrue,
+      );
+    });
+
+    test('Android keeps the installed check', () {
+      expect(
+        tailscaleLaunchTileVisible(
+          isAndroid: true,
+          isIOS: false,
+          tailscaleInstalled: false,
+        ),
+        isFalse,
+      );
+      expect(
+        tailscaleLaunchTileVisible(
+          isAndroid: true,
+          isIOS: false,
+          tailscaleInstalled: true,
+        ),
+        isTrue,
+      );
+    });
+
+    test('other platforms never show it', () {
+      expect(
+        tailscaleLaunchTileVisible(
+          isAndroid: false,
+          isIOS: false,
+          tailscaleInstalled: true,
+        ),
+        isFalse,
+      );
+    });
+  });
+
   group('TailscaleHelper', () {
     test('answers false off Android without touching the channel', () async {
       var calls = 0;
@@ -168,6 +220,25 @@ void main() {
       ]);
     });
 
+    test('iOS checks and opens the Tailscale deep link', () async {
+      final seen = <(String, String)>[];
+      final helper = TailscaleHelper(
+        isAndroidOverride: false,
+        isIOSOverride: true,
+        channelCall: (_) async => throw StateError('Android channel used'),
+        urlChannelCall: (method, url) async {
+          seen.add((method, url));
+          return true;
+        },
+      );
+      expect(await helper.isTailscaleInstalled(), isTrue);
+      expect(await helper.launchTailscale(), isTrue);
+      expect(seen, [
+        ('canOpenUrl', 'tailscale://navigate/main/devices'),
+        ('openUrl', 'tailscale://navigate/main/devices'),
+      ]);
+    });
+
     test('a missing channel or a platform error reads as false', () async {
       final missing = TailscaleHelper(
         isAndroidOverride: true,
@@ -186,6 +257,76 @@ void main() {
       final helper = TailscaleHelper(isAndroidOverride: false);
       expect(await helper.isAnyNasneReachable(const []), isFalse);
       expect(await helper.isAnyNasneReachable(const ['  ']), isFalse);
+    });
+  });
+
+  group('TailscaleLaunchTile', () {
+    testWidgets('iOS shows and attempts launch when not detected', (
+      tester,
+    ) async {
+      final seen = <(String, String)>[];
+      final logs = <String>[];
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            tailscaleHelperProvider.overrideWithValue(
+              TailscaleHelper(
+                isAndroidOverride: false,
+                isIOSOverride: true,
+                urlChannelCall: (method, url) async {
+                  seen.add((method, url));
+                  return method == 'openUrl';
+                },
+              ),
+            ),
+            diagLogProvider.overrideWithValue(
+              DiagLog((category, message) {
+                if (category == DiagCategory.tailscale) logs.add(message);
+              }, (_) => true),
+            ),
+          ],
+          child: const MaterialApp(
+            home: Scaffold(
+              body: TailscaleLaunchTile(
+                isAndroidOverride: false,
+                isIOSOverride: true,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('Tailscale を開く'), findsOneWidget);
+      await tester.tap(find.text('Tailscale を開く'));
+      await tester.pump();
+      expect(seen, contains(('openUrl', 'tailscale://navigate/main/devices')));
+      expect(logs.join('\n'), contains('installed=false'));
+      expect(logs.join('\n'), contains('tailscale launch success'));
+    });
+
+    testWidgets('Android hides the entry when not installed', (tester) async {
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            tailscaleHelperProvider.overrideWithValue(
+              TailscaleHelper(
+                isAndroidOverride: true,
+                channelCall: (_) async => false,
+              ),
+            ),
+          ],
+          child: const MaterialApp(
+            home: Scaffold(
+              body: TailscaleLaunchTile(
+                isAndroidOverride: true,
+                isIOSOverride: false,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('Tailscale を開く'), findsNothing);
     });
   });
 

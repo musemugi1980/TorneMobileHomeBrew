@@ -67,11 +67,11 @@ class _FakeInfo extends _Unused implements DeviceInfoService {
   Future<void> startPhysicalInfo(Channel channel) async {}
 
   @override
-  Future<AntennaSignalSample> getPhysicalInfo() async =>
+  Future<AntennaSignalSample> getPhysicalInfo(Channel channel) async =>
       samples[_sampleIndex++ % samples.length];
 
   @override
-  Future<void> stopPhysicalInfo() async {
+  Future<void> stopPhysicalInfo(Channel channel) async {
     stopCalls++;
   }
 }

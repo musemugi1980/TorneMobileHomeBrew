@@ -5,6 +5,9 @@
 /// (unlike the Nasuka suffix setting next to it).
 library;
 
+import 'dart:io';
+import 'dart:ui' as ui;
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -23,20 +26,33 @@ Future<void> flush() async {
 }
 
 class FakeAppIconSwitcher implements AppIconSwitcher {
-  FakeAppIconSwitcher({this.supported = true, this.applyResult = true});
+  FakeAppIconSwitcher({
+    this.supported = true,
+    this.applyResult = true,
+    this.reconcile = false,
+    this.platformState,
+  });
 
   final bool supported;
   bool applyResult;
+  final bool reconcile;
+  AppIconPlatformState? platformState;
   final List<AppIconChoice> applied = [];
 
   @override
   bool get isSupported => supported;
 
   @override
+  bool get supportsStartupReconcile => reconcile;
+
+  @override
   Future<bool> apply(AppIconChoice choice) async {
     applied.add(choice);
     return applyResult;
   }
+
+  @override
+  Future<AppIconPlatformState?> currentState() async => platformState;
 }
 
 ProviderContainer containerWith(
@@ -67,6 +83,37 @@ void main() {
       expect(AppIconChoice.fromId(null), AppIconChoice.newIcon);
       expect(AppIconChoice.fromId(''), AppIconChoice.newIcon);
       expect(AppIconChoice.fromId('bogus'), AppIconChoice.newIcon);
+    });
+  });
+
+  group('Android adaptive icon resources', () {
+    test('default foreground is the new icon, not the legacy art', () async {
+      final bytes = await File(
+        'android/app/src/main/res/drawable-xxxhdpi/'
+        'ic_launcher_foreground.png',
+      ).readAsBytes();
+      final codec = await ui.instantiateImageCodec(bytes);
+      final frame = await codec.getNextFrame();
+      final data = await frame.image.toByteData(
+        format: ui.ImageByteFormat.rawRgba,
+      );
+      expect(data, isNotNull);
+      final pixels = data!.buffer.asUint8List();
+      final width = frame.image.width;
+      List<int> pixelAt(int x, int y) {
+        final offset = (y * width + x) * 4;
+        return pixels.sublist(offset, offset + 4);
+      }
+
+      // The new icon's upper-left field is light lavender. The
+      // legacy art that an alternate-icon generation run once
+      // left in this file is dark navy there, while the plain
+      // mipmap PNG still showed the new icon.
+      final corner = pixelAt(30, 30);
+      expect(corner[0], greaterThan(120), reason: 'red channel: $corner');
+      expect(corner[2], greaterThan(180), reason: 'blue channel: $corner');
+      frame.image.dispose();
+      codec.dispose();
     });
   });
 
@@ -131,6 +178,75 @@ void main() {
       );
     });
 
+    test('startup repairs a legacy alias when nothing is stored', () async {
+      final store = InMemoryKeyValueStore();
+      final switcher = FakeAppIconSwitcher(
+        reconcile: true,
+        platformState: const AppIconPlatformState([AppIconChoice.legacy]),
+      );
+      final container = containerWith(store, switcher);
+      container.read(appIconChoiceProvider);
+      await flush();
+      expect(switcher.applied, [AppIconChoice.newIcon]);
+      expect(container.read(appIconChoiceProvider), AppIconChoice.newIcon);
+      expect(await store.read(AppIconChoiceNotifier.storageKey), 'new');
+    });
+
+    test('startup repairs multiple or missing enabled aliases', () async {
+      for (final enabled in <List<AppIconChoice>>[
+        [AppIconChoice.newIcon, AppIconChoice.legacy],
+        <AppIconChoice>[],
+      ]) {
+        final store = InMemoryKeyValueStore();
+        await store.write(AppIconChoiceNotifier.storageKey, 'illustration');
+        final switcher = FakeAppIconSwitcher(
+          reconcile: true,
+          platformState: AppIconPlatformState(enabled),
+        );
+        final container = containerWith(store, switcher);
+        container.read(appIconChoiceProvider);
+        await flush();
+        expect(switcher.applied, [AppIconChoice.illustration]);
+        expect(
+          container.read(appIconChoiceProvider),
+          AppIconChoice.illustration,
+        );
+        expect(
+          await store.read(AppIconChoiceNotifier.storageKey),
+          'illustration',
+        );
+      }
+    });
+
+    test('startup does not reapply a matching alias', () async {
+      final store = InMemoryKeyValueStore();
+      await store.write(AppIconChoiceNotifier.storageKey, 'legacy');
+      final switcher = FakeAppIconSwitcher(
+        reconcile: true,
+        platformState: const AppIconPlatformState([AppIconChoice.legacy]),
+      );
+      final container = containerWith(store, switcher);
+      container.read(appIconChoiceProvider);
+      await flush();
+      expect(switcher.applied, isEmpty);
+      expect(container.read(appIconChoiceProvider), AppIconChoice.legacy);
+    });
+
+    test('failed startup repair syncs to the single actual alias', () async {
+      final store = InMemoryKeyValueStore();
+      final switcher = FakeAppIconSwitcher(
+        applyResult: false,
+        reconcile: true,
+        platformState: const AppIconPlatformState([AppIconChoice.legacy]),
+      );
+      final container = containerWith(store, switcher);
+      container.read(appIconChoiceProvider);
+      await flush();
+      expect(switcher.applied, [AppIconChoice.newIcon]);
+      expect(container.read(appIconChoiceProvider), AppIconChoice.legacy);
+      expect(await store.read(AppIconChoiceNotifier.storageKey), 'legacy');
+    });
+
     test('an unsupported platform records the choice as before', () async {
       final store = InMemoryKeyValueStore();
       final switcher = FakeAppIconSwitcher(
@@ -172,6 +288,42 @@ void main() {
       expect(await switcher.apply(AppIconChoice.illustration), isTrue);
       expect(seen?.method, 'setIcon');
       expect(seen?.arguments, 'illustration');
+    });
+
+    test('reads the enabled Android aliases from the platform', () async {
+      MethodCall? seen;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            seen = call;
+            return ['legacy', 'bogus', 'new'];
+          });
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null),
+      );
+      final switcher = MethodChannelAppIconSwitcher(
+        channel: channel,
+        isAndroid: true,
+        isIOS: false,
+      );
+      expect(switcher.supportsStartupReconcile, isTrue);
+      final state = await switcher.currentState();
+      expect(seen?.method, 'getIconState');
+      expect(state?.enabledChoices, [
+        AppIconChoice.legacy,
+        AppIconChoice.newIcon,
+      ]);
+    });
+
+    test('iOS does not use startup reconcile', () async {
+      final switcher = MethodChannelAppIconSwitcher(
+        channel: channel,
+        isAndroid: false,
+        isIOS: true,
+      );
+      expect(switcher.isSupported, isTrue);
+      expect(switcher.supportsStartupReconcile, isFalse);
+      expect(await switcher.currentState(), isNull);
     });
 
     test('an unanswered channel reads as not applied', () async {

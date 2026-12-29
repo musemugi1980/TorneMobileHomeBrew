@@ -59,6 +59,16 @@ class PlaybackKeySource {
   ExchangeKeySession _session;
   final Future<ExchangeKeySession> Function() _reauthenticate;
 
+  /// Whether [suspendSession] dropped the AKE session and no
+  /// resume has replaced it yet (fork import, mod.15). While
+  /// set, [keyForLabel] refuses instead of re-authenticating:
+  /// a stray decryptor must not silently re-acquire the unit
+  /// after a release.
+  bool _suspended = false;
+
+  /// Whether the AKE session is currently suspended.
+  bool get isSuspended => _suspended;
+
   /// Diagnostics sink, category playback.
   final DiagLog diag;
   Future<ExchangeKeySession>? _reauthInFlight;
@@ -71,6 +81,7 @@ class PlaybackKeySource {
   /// bounded wait while the session is alive, and a
   /// re-authentication when the session has ended without it.
   Future<Uint8List> keyForLabel(int label) async {
+    if (_suspended) throw const AkeConnectionClosed();
     final known = _session.keyOrNull(label);
     if (known != null) return known;
     diag(DiagCategory.playback, 'waiting for exchange key, label $label');
@@ -120,6 +131,23 @@ class PlaybackKeySource {
     eventLog?.call('reauth', {'reason': 'forced'});
     final fresh = await _reauthenticateOnce();
     await fresh.waitFirstExchangeKey(timeout: const Duration(seconds: 20));
+    // Only a completed re-authentication lifts a suspension:
+    // a failed resume leaves the source suspended so the
+    // caller can retry it as a resume, not as a fresh start.
+    _suspended = false;
+  }
+
+  /// Closes the current AKE session to free the unit's
+  /// resources immediately, keeping this source reusable for
+  /// a later resume (fork import, mod.15). Idempotent. The
+  /// closed session's cached keys are not reused afterwards:
+  /// [keyForLabel] refuses while suspended, and the resume
+  /// path re-authenticates before any new stream is pulled.
+  Future<void> suspendSession() async {
+    if (_suspended) return;
+    _suspended = true;
+    eventLog?.call('ake_suspend');
+    await _session.close();
   }
 
   Future<ExchangeKeySession> _reauthenticateOnce() async {
@@ -371,7 +399,8 @@ class DtcpPlaybackEngine implements PlaybackEngine {
   }
 }
 
-class _DtcpPlaybackSession implements PlaybackSession, LiveBankProbe {
+class _DtcpPlaybackSession
+    implements PlaybackSession, LiveBankProbe, UpstreamSuspendable {
   _DtcpPlaybackSession(
     this._proxy,
     this._keySource,
@@ -384,6 +413,7 @@ class _DtcpPlaybackSession implements PlaybackSession, LiveBankProbe {
   final DtcpMediaFetcher _fetcher;
   final PlaybackEventSink? _eventLog;
   bool _stopped = false;
+  bool _suspended = false;
 
   @override
   Uri get mediaUri => _proxy.uri;
@@ -392,6 +422,45 @@ class _DtcpPlaybackSession implements PlaybackSession, LiveBankProbe {
   /// itself answers null outside live viewing.
   @override
   double? get liveBankSeconds => _proxy.liveBankSeconds;
+
+  /// Drops the upstream stream and the AKE session at once
+  /// (fork import, mod.15): the proxy cut first, so nothing
+  /// is left pulling ciphertext, then the AKE session closes.
+  /// The fetcher's pooled sockets are dropped on both sides
+  /// of the cut — a half-open pooled socket must not keep
+  /// the unit's stream slot warm. Idempotent, and a no-op
+  /// once stopped.
+  @override
+  Future<void> suspendUpstream() async {
+    if (_stopped || _suspended) return;
+    _suspended = true;
+    _eventLog?.call('session_suspend');
+    _fetcher.resetClient();
+    try {
+      await _proxy.suspendUpstream();
+      await _keySource.suspendSession();
+    } finally {
+      _fetcher.resetClient();
+    }
+  }
+
+  /// Re-establishes a suspended session (fork import,
+  /// mod.15). The AKE session is always re-authenticated —
+  /// the suspended one's keys are never reused — before the
+  /// proxy is allowed to pull again, so a failed
+  /// re-authentication leaves the session suspended and the
+  /// resume retryable. A no-op when not suspended.
+  @override
+  Future<void> resumeUpstream({
+    bool forceReauthenticate = false,
+    Duration? position,
+  }) async {
+    if (_stopped || !_suspended) return;
+    await _keySource.forceReauthenticate();
+    await _proxy.resumeUpstream(position: position);
+    _suspended = false;
+    _eventLog?.call('session_resume');
+  }
 
   @override
   Future<void> stop() async {

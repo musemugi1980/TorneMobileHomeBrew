@@ -5,6 +5,9 @@
 # (Android activity-alias / iOS alternate icon). Run from the repo
 # root:
 #   dart run flutter_launcher_icons -f tool/icon/flutter_launcher_icons_legacy.yaml
+# This run also overwrites the default adaptive foreground;
+# afterwards regenerate the default config from pubspec.yaml
+# and restore the manifest/colors/pbxproj files it rewrites.
 flutter_launcher_icons:
   android: "ic_launcher_legacy"
   ios: "AppIconLegacy"

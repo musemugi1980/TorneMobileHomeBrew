@@ -52,7 +52,8 @@ Uint8List deobfuscateEpgPayload(List<int> raw) {
 /// Inflates the (single) zlib stream of an EPG response body.
 Uint8List inflateEpgResponse(List<int> rawResponse) {
   return Uint8List.fromList(
-      ZLibDecoder().convert(deobfuscateEpgPayload(rawResponse)));
+    ZLibDecoder().convert(deobfuscateEpgPayload(rawResponse)),
+  );
 }
 
 int _u16be(List<int> b, int off) => (b[off] << 8) | b[off + 1];
@@ -66,24 +67,41 @@ final DateTime _mjdEpoch = DateTime.utc(1858, 11, 17);
 /// absolute instant.
 DateTime _eitStart(int mjd, int h, int m, int s) {
   final day = _mjdEpoch.add(Duration(days: mjd));
-  return DateTime.utc(day.year, day.month, day.day, h, m, s)
-      .subtract(const Duration(hours: 9));
+  return DateTime.utc(
+    day.year,
+    day.month,
+    day.day,
+    h,
+    m,
+    s,
+  ).subtract(const Duration(hours: 9));
 }
 
 /// CRC-32/MPEG-2: polynomial 0x04C11DB7, initial value 0xFFFFFFFF,
 /// no input/output reflection, no final XOR. Every EIT section is
 /// trailed by this checksum computed over the whole section, so a
 /// complete section (checksum included) evaluates to zero.
-int crc32Mpeg(List<int> data, [int start = 0, int? end]) {
-  var crc = 0xffffffff;
-  final limit = end ?? data.length;
-  for (var i = start; i < limit; i++) {
-    crc ^= data[i] << 24;
+final List<int> _crc32MpegTable = () {
+  final table = List<int>.filled(256, 0);
+  for (var i = 0; i < 256; i++) {
+    var crc = i << 24;
     for (var bit = 0; bit < 8; bit++) {
       crc = (crc & 0x80000000) != 0
           ? ((crc << 1) ^ 0x04c11db7) & 0xffffffff
           : (crc << 1) & 0xffffffff;
     }
+    table[i] = crc;
+  }
+  return table;
+}();
+
+int crc32Mpeg(List<int> data, [int start = 0, int? end]) {
+  var crc = 0xffffffff;
+  final limit = end ?? data.length;
+  for (var i = start; i < limit; i++) {
+    crc =
+        ((crc << 8) & 0xffffffff) ^
+        _crc32MpegTable[((crc >> 24) ^ data[i]) & 0xff];
   }
   return crc;
 }
@@ -104,42 +122,51 @@ class _Section {
 /// The checksum makes false anchors inside event data a non-issue
 /// (the full live corpus validates section by section, plan 22).
 List<_Section> _findSections(Uint8List plain, List<Channel> channels) {
-  final sections = <_Section>[];
+  // One pass over the plaintext. The previous shape rescanned the
+  // whole buffer once per channel, which made a full terrestrial
+  // guide take tens of seconds on a phone before the mini guide
+  // could show anything. The identity triple is the lookup key;
+  // duplicate channel rows keep the first, as before.
+  final byTriple = <(int, int, int), Channel>{};
   for (final ch in channels) {
-    final tsid = ch.transportStreamId, onid = ch.networkId;
-    for (var i = 8; i + 4 <= plain.length; i++) {
-      if (plain[i] == (tsid >> 8) &&
-          plain[i + 1] == (tsid & 0xff) &&
-          plain[i + 2] == (onid >> 8) &&
-          plain[i + 3] == (onid & 0xff)) {
-        final s = i - 8;
-        final tableId = plain[s];
-        // ARIB STD-B10: 0x60..0x6f is EIT schedule *other TS*.
-        // Preserve the original terrestrial EIT selection; accept the
-        // other-TS forms for the satellite guides (BS and CS — on
-        // the measured CS capture they carry about 42% of the
-        // events, plan 169), but not for terrestrial.
-        final isEit = tableId == 0x4e ||
-            tableId == 0x4f ||
-            (tableId >= 0x50 && tableId <= 0x5f) ||
-            ((ch.broadcastingType == 3 || ch.broadcastingType == 4) &&
-                tableId >= 0x60 && tableId <= 0x6f);
-        if (!isEit) continue;
-        if (_u16be(plain, s + 3) != ch.serviceId) continue;
-        final total = (((plain[s + 1] & 0x0f) << 8) | plain[s + 2]) + 3;
-        if (total < 18 || s + total > plain.length) continue;
-        if (crc32Mpeg(plain, s, s + total) != 0) continue;
-        sections.add(_Section(s, total, ch));
-      }
+    byTriple.putIfAbsent((
+      ch.transportStreamId,
+      ch.networkId,
+      ch.serviceId,
+    ), () => ch);
+  }
+  final sections = <_Section>[];
+  for (var s = 0; s + 14 <= plain.length; s++) {
+    final tableId = plain[s];
+    final isEit =
+        tableId == 0x4e ||
+        tableId == 0x4f ||
+        (tableId >= 0x50 && tableId <= 0x5f) ||
+        (tableId >= 0x60 && tableId <= 0x6f);
+    if (!isEit) continue;
+    final channel =
+        byTriple[(
+          _u16be(plain, s + 8),
+          _u16be(plain, s + 10),
+          _u16be(plain, s + 3),
+        )];
+    if (channel == null) continue;
+    // ARIB STD-B10: 0x60..0x6f is EIT schedule *other TS*.
+    // Preserve the original terrestrial EIT selection; accept the
+    // other-TS forms for the satellite guides (BS and CS — on
+    // the measured CS capture they carry about 42% of the
+    // events, plan 169), but not for terrestrial.
+    if (tableId >= 0x60 &&
+        channel.broadcastingType != 3 &&
+        channel.broadcastingType != 4) {
+      continue;
     }
+    final total = (((plain[s + 1] & 0x0f) << 8) | plain[s + 2]) + 3;
+    if (total < 18 || s + total > plain.length) continue;
+    if (crc32Mpeg(plain, s, s + total) != 0) continue;
+    sections.add(_Section(s, total, channel));
   }
-  sections.sort((a, b) => a.offset.compareTo(b.offset));
-  // Dedupe identical offsets (a channel listed twice).
-  final out = <_Section>[];
-  for (final s in sections) {
-    if (out.isEmpty || out.last.offset != s.offset) out.add(s);
-  }
-  return out;
+  return sections;
 }
 
 /// ARIB satellite (BS / CS) schedules can provide a title in the
@@ -183,11 +210,16 @@ EpgGuide parseEpgGuide(
   final sections = _findSections(plain, channels);
   final byService = <int, Map<(int, DateTime), EpgEvent>>{};
   for (final section in sections) {
-    final events = _parseSectionEvents(plain, section.offset + 14,
-        section.offset + section.totalLength - 4);
+    final events = _parseSectionEvents(
+      plain,
+      section.offset + 14,
+      section.offset + section.totalLength - 4,
+    );
     if (events.isEmpty) continue;
     final merged = byService.putIfAbsent(
-        section.channel.serviceId, () => <(int, DateTime), EpgEvent>{});
+      section.channel.serviceId,
+      () => <(int, DateTime), EpgEvent>{},
+    );
     for (final event in events) {
       final key = (event.eventId, event.start);
       final existing = merged[key];
@@ -198,15 +230,18 @@ EpgGuide parseEpgGuide(
   for (final ch in channels) {
     final merged = byService[ch.serviceId];
     if (merged == null || merged.isEmpty) continue;
-    final events = merged.values
-        .map((event) => broadcastingType == 3 || broadcastingType == 4
-            ? bsTitleFromExtended(event)
-            : event)
-        .toList()
-      ..sort((a, b) {
-        final byStart = a.start.compareTo(b.start);
-        return byStart != 0 ? byStart : a.eventId.compareTo(b.eventId);
-      });
+    final events =
+        merged.values
+            .map(
+              (event) => broadcastingType == 3 || broadcastingType == 4
+                  ? bsTitleFromExtended(event)
+                  : event,
+            )
+            .toList()
+          ..sort((a, b) {
+            final byStart = a.start.compareTo(b.start);
+            return byStart != 0 ? byStart : a.eventId.compareTo(b.eventId);
+          });
     services.add(EpgServiceGuide(channel: ch, events: events));
   }
   return EpgGuide(broadcastingType: broadcastingType, services: services);
@@ -217,19 +252,18 @@ EpgGuide parseEpgGuide(
 /// sections, extended items in the extended sections), so each
 /// field is taken from whichever copy carries it.
 EpgEvent _mergeCopies(EpgEvent a, EpgEvent b) => EpgEvent(
-      eventId: a.eventId,
-      start: a.start,
-      duration: a.duration,
-      title: a.title ?? b.title,
-      shortText: a.shortText ?? b.shortText,
-      description: a.description ?? b.description,
-      cast: a.cast ?? b.cast,
-      extendedItems:
-          a.extendedItems.isNotEmpty ? a.extendedItems : b.extendedItems,
-      extendedText: a.extendedText ?? b.extendedText,
-      genreLevel1: a.genreLevel1 ?? b.genreLevel1,
-      genreLevel2: a.genreLevel2 ?? b.genreLevel2,
-    );
+  eventId: a.eventId,
+  start: a.start,
+  duration: a.duration,
+  title: a.title ?? b.title,
+  shortText: a.shortText ?? b.shortText,
+  description: a.description ?? b.description,
+  cast: a.cast ?? b.cast,
+  extendedItems: a.extendedItems.isNotEmpty ? a.extendedItems : b.extendedItems,
+  extendedText: a.extendedText ?? b.extendedText,
+  genreLevel1: a.genreLevel1 ?? b.genreLevel1,
+  genreLevel2: a.genreLevel2 ?? b.genreLevel2,
+);
 
 List<EpgEvent> _parseSectionEvents(Uint8List plain, int start, int end) {
   final events = <EpgEvent>[];
@@ -248,19 +282,21 @@ List<EpgEvent> _parseSectionEvents(Uint8List plain, int start, int end) {
     final dlen = _u16be(plain, p + 10) & 0x0fff;
     if (p + 12 + dlen > end) break; // truncated tail: stop this section
     final fields = _parseDescriptors(plain, p + 12, p + 12 + dlen);
-    events.add(EpgEvent(
-      eventId: eventId,
-      start: _eitStart(mjd, hh, mm, ss),
-      duration: Duration(hours: dh, minutes: dm, seconds: ds),
-      title: fields.title,
-      shortText: fields.shortText,
-      description: fields.description,
-      cast: fields.cast,
-      extendedItems: fields.items,
-      extendedText: fields.extendedText,
-      genreLevel1: fields.genreLevel1,
-      genreLevel2: fields.genreLevel2,
-    ));
+    events.add(
+      EpgEvent(
+        eventId: eventId,
+        start: _eitStart(mjd, hh, mm, ss),
+        duration: Duration(hours: dh, minutes: dm, seconds: ds),
+        title: fields.title,
+        shortText: fields.shortText,
+        description: fields.description,
+        cast: fields.cast,
+        extendedItems: fields.items,
+        extendedText: fields.extendedText,
+        genreLevel1: fields.genreLevel1,
+        genreLevel2: fields.genreLevel2,
+      ),
+    );
     p += 12 + dlen;
   }
   return events;
@@ -277,8 +313,7 @@ class _EventFields {
   final items = <EpgExtendedItem>[];
 }
 
-String _text(List<int> bytes) =>
-    normalizeBroadcastText(decodeAribB24(bytes));
+String _text(List<int> bytes) => normalizeBroadcastText(decodeAribB24(bytes));
 
 _EventFields _parseDescriptors(Uint8List plain, int start, int end) {
   final fields = _EventFields();
@@ -332,9 +367,31 @@ _EventFields _parseDescriptors(Uint8List plain, int start, int end) {
           extParts[number] = part;
         }
       case 0x54: // content_descriptor
+        // The descriptor is a list of 2-byte entries
+        // (level-1 / level-2 nibbles + a user nibble byte), and
+        // an event can carry several genres. CS broadcasters in
+        // particular prepend an extension entry (level 1 = 0xE,
+        // whose classification rides on the user nibble) ahead of
+        // the standard genre entry: measured on the real CS
+        // capture, 399 of 9,172 genre-bearing events open with
+        // 0xE and every one of them names a standard genre in a
+        // later entry (plan 188). Taking only the first entry
+        // therefore left those events with the label-less 0xE —
+        // no genre on the detail sheet and no hit in the genre
+        // search (映画 106 -> 447 events, スポーツ 750 -> 801).
+        // The stored genre is the first entry that is not an
+        // extension entry, or the first entry when every entry
+        // is one.
         if (body.isNotEmpty) {
-          fields.genreLevel1 = body[0] >> 4;
-          fields.genreLevel2 = body[0] & 0x0f;
+          var chosen = 0;
+          for (var i = 0; i + 1 < body.length; i += 2) {
+            if (body[i] >> 4 != 0x0e) {
+              chosen = i;
+              break;
+            }
+          }
+          fields.genreLevel1 = body[chosen] >> 4;
+          fields.genreLevel2 = body[chosen] & 0x0f;
         }
     }
     p += 2 + len;
@@ -348,8 +405,9 @@ _EventFields _parseDescriptors(Uint8List plain, int start, int end) {
     for (final item in part.items) {
       if (fields.items.isNotEmpty && fields.items.last.label == item.label) {
         final last = fields.items.removeLast();
-        fields.items.add(EpgExtendedItem(
-            label: last.label, value: last.value + item.value));
+        fields.items.add(
+          EpgExtendedItem(label: last.label, value: last.value + item.value),
+        );
       } else {
         fields.items.add(item);
       }
@@ -364,8 +422,7 @@ _EventFields _parseDescriptors(Uint8List plain, int start, int end) {
       fields.cast = item.value;
     }
   }
-  fields.items.removeWhere(
-      (i) => i.label == '番組内容' || i.label == '出演者');
+  fields.items.removeWhere((i) => i.label == '番組内容' || i.label == '出演者');
   return fields;
 }
 
@@ -505,8 +562,13 @@ class EpgServiceRef {
       other.hasExtended == hasExtended;
 
   @override
-  int get hashCode =>
-      Object.hash(networkId, transportStreamId, serviceId, hasBasic, hasExtended);
+  int get hashCode => Object.hash(
+    networkId,
+    transportStreamId,
+    serviceId,
+    hasBasic,
+    hasExtended,
+  );
 
   @override
   String toString() =>
@@ -566,7 +628,11 @@ const int epgVersionTableRecordSize =
 /// One raw record of the version table, as walked.
 class _VersionRecord {
   const _VersionRecord(
-      this.networkId, this.transportStreamId, this.serviceId, this.flags);
+    this.networkId,
+    this.transportStreamId,
+    this.serviceId,
+    this.flags,
+  );
 
   final int networkId;
   final int transportStreamId;
@@ -611,7 +677,8 @@ Iterable<_VersionRecord> _walkEpgVersionRecords(List<int> versionTable) sync* {
         0) {
       break;
     }
-    final length = epgVersionRecordHeaderSize +
+    final length =
+        epgVersionRecordHeaderSize +
         epgVersionBlockSize *
             ((flags & epgVersionBasicFlag != 0 ? 1 : 0) +
                 (flags & epgVersionExtendedFlag != 0 ? 1 : 0)) +
@@ -665,7 +732,9 @@ List<EpgServiceRef> parseEpgVersionServices(List<int> versionTable) {
 /// (the serviceType 161 temporary services are not in the table
 /// at all).
 List<EpgServiceRef> parseSatelliteEpgVersionServices(
-    List<int> versionTable, List<Channel> channels) {
+  List<int> versionTable,
+  List<Channel> channels,
+) {
   final known = <(int, int, int)>{
     for (final ch in channels)
       if (ch.serviceType != 192)
@@ -677,13 +746,15 @@ List<EpgServiceRef> parseSatelliteEpgVersionServices(
     if (record.flags == 0) continue;
     final key = (record.networkId, record.transportStreamId, record.serviceId);
     if (known.contains(key) && seen.add(key)) {
-      out.add(EpgServiceRef(
-        key.$1,
-        key.$2,
-        key.$3,
-        hasBasic: record.hasBasic,
-        hasExtended: record.requestsExtended,
-      ));
+      out.add(
+        EpgServiceRef(
+          key.$1,
+          key.$2,
+          key.$3,
+          hasBasic: record.hasBasic,
+          hasExtended: record.requestsExtended,
+        ),
+      );
     }
   }
   return out;

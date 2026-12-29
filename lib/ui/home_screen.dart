@@ -192,6 +192,8 @@ class _DeviceSection extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final info = ref.watch(deviceInfoProvider(reg));
+    final displayNames = ref.watch(nasneDisplayNamesProvider);
+    final displayName = resolveNasneDisplayName(reg, displayNames);
     return SectionCard(
       title: '本体情報',
       icon: Icons.router_outlined,
@@ -200,7 +202,8 @@ class _DeviceSection extends ConsumerWidget {
         (d) => Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            FieldRow(label: '名称', value: d.name),
+            FieldRow(label: '名称', value: displayName),
+            if (displayName != d.name) FieldRow(label: '機器名', value: d.name),
             FieldRow(
               label: 'ソフトウェア',
               value: softwareVersionLabel(d.softwareVersion),

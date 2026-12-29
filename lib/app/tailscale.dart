@@ -11,12 +11,14 @@
 /// seconds. The guard holds the shell until the unit answers
 /// or the viewer decides to proceed anyway.
 ///
-/// Android only: the platform side is a small method channel
-/// to MainActivity (no package dependency, the line the
-/// wakelock and external-browser channels already follow).
-/// Every call answers a safe default on other platforms, on a
-/// native build predating the channel, and on platform errors,
-/// so callers never branch on availability.
+/// Android uses a small method channel to MainActivity (no
+/// package dependency, the line the wakelock and
+/// external-browser channels already follow). iOS can open the
+/// Tailscale app through its deep link; the startup guard
+/// itself remains Android-only. Every call answers a safe
+/// default on other platforms, on a native build predating the
+/// channel, and on platform errors, so callers never branch on
+/// availability.
 library;
 
 import 'dart:async';
@@ -44,6 +46,23 @@ bool isTailscaleHost(String host) {
   return first == 100 && second >= 64 && second <= 127;
 }
 
+/// Whether the settings entry is shown. Android keeps the
+/// installed check: without the app there is nothing to open.
+/// iOS always shows it: `canOpenURL` depends on the host app's
+/// `LSApplicationQueriesSchemes`, which a sideload host such as
+/// LiveContainer may not carry for this app, so a false answer
+/// there does not prove the Tailscale app is absent. The tap
+/// still attempts the deep link and reports failure normally.
+bool tailscaleLaunchTileVisible({
+  required bool isAndroid,
+  required bool isIOS,
+  required bool tailscaleInstalled,
+}) {
+  if (isIOS) return true;
+  if (isAndroid) return tailscaleInstalled;
+  return false;
+}
+
 /// Whether the startup guard engages at all: Android, the
 /// Tailscale app present, and either the TV edition (whose
 /// cold boot races the VPN regardless of how the unit is
@@ -62,30 +81,61 @@ bool tailscaleGuardApplies({
   return registeredHosts.any(isTailscaleHost);
 }
 
-/// The Tailscale platform calls. All methods answer false on
-/// non-Android platforms and on any platform failure (see the
-/// library comment); [isNasneReachable] and
-/// [isAnyNasneReachable] are plain Dart socket probes and work
-/// on every platform.
+/// The Tailscale platform calls. Unsupported platforms and
+/// platform failures answer false (see the library comment);
+/// [isNasneReachable] and [isAnyNasneReachable] are plain Dart
+/// socket probes and work on every platform.
 class TailscaleHelper {
   TailscaleHelper({
     Future<Object?> Function(String method)? channelCall,
+    Future<bool> Function(String method, String url)? urlChannelCall,
     bool? isAndroidOverride,
+    bool? isIOSOverride,
   }) : _channelCall = channelCall ?? _defaultChannelCall,
+       _urlChannelCall = urlChannelCall ?? _defaultUrlChannelCall,
        _isAndroidOverride = // ignore: prefer_initializing_formals
-           isAndroidOverride;
+           isAndroidOverride,
+       _isIOSOverride = // ignore: prefer_initializing_formals
+           isIOSOverride;
+
+  /// The undocumented Tailscale deep link reported to open the
+  /// app on iOS/iPadOS/macOS. The bare scheme and the connect
+  /// path are deliberately not used: they surface an
+  /// authentication error instead of simply opening the app.
+  static const iosLaunchUrl = 'tailscale://navigate/main/devices';
 
   static const MethodChannel _channel = MethodChannel(
     'com.markun.tmhb/tailscale',
   );
 
+  static const MethodChannel _urlChannel = MethodChannel(
+    'com.markun.tmhb/external_browser',
+  );
+
   static Future<Object?> _defaultChannelCall(String method) =>
       _channel.invokeMethod<Object?>(method);
 
+  static Future<bool> _defaultUrlChannelCall(String method, String url) async =>
+      await _urlChannel.invokeMethod<bool>(method, url) ?? false;
+
   final Future<Object?> Function(String method) _channelCall;
+  final Future<bool> Function(String method, String url) _urlChannelCall;
   final bool? _isAndroidOverride;
+  final bool? _isIOSOverride;
 
   bool get isAndroid => _isAndroidOverride ?? Platform.isAndroid;
+
+  bool get isIOS => _isIOSOverride ?? Platform.isIOS;
+
+  Future<bool> _callUrlBool(String method, String url) async {
+    try {
+      return await _urlChannelCall(method, url);
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
 
   Future<bool> _callBool(String method) async {
     if (!isAndroid) return false;
@@ -103,8 +153,14 @@ class TailscaleHelper {
   /// is the signal the guard polls).
   Future<bool> isVpnActive() => _callBool('isVpnActive');
 
-  /// Whether the Tailscale app is installed.
-  Future<bool> isTailscaleInstalled() => _callBool('isTailscaleInstalled');
+  /// Whether the Tailscale app is installed. On iOS this is
+  /// `canOpenURL` for the launch deep link, which requires the
+  /// `tailscale` scheme in `LSApplicationQueriesSchemes`.
+  Future<bool> isTailscaleInstalled() async {
+    if (isAndroid) return _callBool('isTailscaleInstalled');
+    if (isIOS) return _callUrlBool('canOpenUrl', iosLaunchUrl);
+    return false;
+  }
 
   /// Asks the Tailscale app to connect its VPN in the
   /// background (its documented connect broadcast). True when
@@ -113,7 +169,11 @@ class TailscaleHelper {
   Future<bool> tryConnectTailscale() => _callBool('tryConnectTailscale');
 
   /// Opens the Tailscale app. True when it was launched.
-  Future<bool> launchTailscale() => _callBool('launchTailscale');
+  Future<bool> launchTailscale() async {
+    if (isAndroid) return _callBool('launchTailscale');
+    if (isIOS) return _callUrlBool('openUrl', iosLaunchUrl);
+    return false;
+  }
 
   /// Whether a TCP connection to the unit's WebAPI port
   /// (64210) or media port (64220) succeeds within [timeout]:

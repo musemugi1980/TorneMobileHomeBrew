@@ -1,7 +1,7 @@
 name: tmhb
 description: "torne mobile HomeBrew edition - a homebrew client for nasne (official firmware)."
 publish_to: 'none'
-version: 1.5.0+56
+version: 1.6.1+78
 
 environment:
   sdk: ^3.14.0
@@ -57,6 +57,14 @@ flutter:
 # background #6F4AB0) and the pre-171 icon restored from git
 # history (assets/icon/app_icon_legacy_1024.png, background
 # #211753).
+# Generation order matters: an alternate-icon run also writes
+# the default drawable/ic_launcher_foreground, so running the
+# legacy config last leaves the legacy art in the default
+# adaptive icon even though mipmap/ic_launcher is correct.
+# Regenerate alternates first and the default config last,
+# then restore AndroidManifest.xml, res/values/colors.xml,
+# and ios/Runner.xcodeproj/project.pbxproj, which the default
+# run rewrites (alias icons and the all-appicon-assets flag).
 flutter_launcher_icons:
   android: true
   ios: true

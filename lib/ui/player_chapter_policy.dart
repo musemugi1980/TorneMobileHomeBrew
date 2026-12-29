@@ -157,3 +157,102 @@ const double desktopSeekBarTranslateWithButtonBar = 16.0;
     centerY: areaHeight - containerBottom - seekBarContainerHeight / 2,
   );
 }
+
+/// Fast chapter movement (fork import: tak's torne mobile
+/// HB KAI), reworked for this app's proxy playback: the
+/// fork's speed came partly from an mpv disk cache, which
+/// this app does not use — a chapter seek here is served
+/// by the loopback proxy, and a target outside the proxy's
+/// window costs an upstream re-establishment. The two
+/// savings that carry over without that premise are below:
+/// coalescing a burst of presses into the one seek the
+/// viewer finally asked for, and keeping the next chapter
+/// point inside the demuxer's in-memory read-ahead so the
+/// common single step forward needs no proxy round trip
+/// at all. Neither adds a disk cache or a second copy of
+/// the stream; the demuxer byte caps the player screen
+/// already sets stay the memory limit.
+
+/// How long a chapter press waits for a following press
+/// before its seek is issued. Long enough to gather a
+/// deliberate double/triple press (each intermediate seek
+/// would otherwise supersede the previous one mid-flight
+/// and re-establish the proxy's upstream producer for a
+/// position nobody watches), short enough that a single
+/// press still feels immediate against a seek that itself
+/// takes far longer.
+const Duration chapterSeekCoalesceDelay = Duration(milliseconds: 80);
+
+/// Gathers chapter presses into one seek: while a press is
+/// waiting out [chapterSeekCoalesceDelay], a further press
+/// replaces its target and restarts the wait, so only the
+/// final target is ever sought to. The pending target is
+/// also the base the next press computes from — the
+/// player's reported position still shows the old chapter
+/// until the seek lands, so computing from it would send a
+/// double press to the same chapter twice.
+class ChapterSeekCoalescer {
+  ChapterSeekCoalescer(this._onSeek, {this.delay = chapterSeekCoalesceDelay});
+
+  final void Function(Duration target) _onSeek;
+
+  /// The coalescing wait; injectable for tests.
+  final Duration delay;
+
+  Duration? _pendingTarget;
+  Object? _timerToken;
+
+  /// The target waiting to be sought to, or null. The
+  /// screen computes the next press from this when set.
+  Duration? get pendingTarget => _pendingTarget;
+
+  /// Registers a press landing on [target], replacing any
+  /// target still waiting.
+  void request(Duration target) {
+    _pendingTarget = target;
+    final token = Object();
+    _timerToken = token;
+    Future<void>.delayed(delay, () {
+      if (_timerToken != token) return;
+      _timerToken = null;
+      final pending = _pendingTarget;
+      _pendingTarget = null;
+      if (pending != null) _onSeek(pending);
+    });
+  }
+
+  /// Drops a waiting press without seeking (the screen is
+  /// leaving, or another seek took over).
+  void cancel() {
+    _timerToken = null;
+    _pendingTarget = null;
+  }
+}
+
+/// The demuxer read-ahead (mpv's `demuxer-readahead-secs`)
+/// a recording runs with so the next chapter point stays
+/// inside the in-memory cache the player already keeps:
+/// when the next point is past the normal read-ahead but
+/// within [chapterReadAheadMaxSeconds], the read-ahead
+/// stretches to cover it; otherwise the normal value
+/// stands. The demuxer byte caps remain the effective
+/// memory limit, so a high-bitrate title simply caches as
+/// much of the stretch as the caps allow.
+const int chapterReadAheadMaxSeconds = 55;
+
+int chapterReadAheadSeconds({
+  required List<Duration> chapters,
+  required Duration position,
+  required int normalSeconds,
+}) {
+  for (final point in chapters) {
+    final distance = point - position;
+    if (distance <= Duration.zero) continue;
+    if (distance.inMilliseconds > normalSeconds * 1000 &&
+        distance.inSeconds <= chapterReadAheadMaxSeconds) {
+      return chapterReadAheadMaxSeconds;
+    }
+    break;
+  }
+  return normalSeconds;
+}

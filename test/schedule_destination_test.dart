@@ -6,9 +6,11 @@ library;
 
 import 'dart:io';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:tmhb/app/providers.dart';
 import 'package:tmhb/core/core.dart';
 import 'package:tmhb/ui/schedule_destination.dart';
 
@@ -113,6 +115,95 @@ void main() {
     });
   });
 
+  group('destination memory (plan 191)', () {
+    const regA = RegisteredNasne(
+      host: '192.0.2.10',
+      udn: 'uuid:a',
+      friendlyName: 'A',
+      macAddr: '00:11:22:33:44:55',
+    );
+    const regB = RegisteredNasne(
+      host: '192.0.2.11',
+      udn: 'uuid:b',
+      friendlyName: 'B',
+      macAddr: '00:11:22:33:44:66',
+    );
+
+    test('parse keeps only destination ids, keyed by device', () {
+      expect(
+        parseRecordDestinationMemory(
+          '{"udn:uuid:a":"USBHDD","udn:uuid:b":"HDD"}',
+        ),
+        {'udn:uuid:a': 'USBHDD', 'udn:uuid:b': 'HDD'},
+      );
+      expect(
+        parseRecordDestinationMemory('{"udn:uuid:a":"SOMETHING"}'),
+        isEmpty,
+      );
+    });
+
+    test('parse of corrupt values is an empty memory', () {
+      expect(parseRecordDestinationMemory(null), isEmpty);
+      expect(parseRecordDestinationMemory(''), isEmpty);
+      expect(parseRecordDestinationMemory('not json'), isEmpty);
+      expect(parseRecordDestinationMemory('[1,2]'), isEmpty);
+    });
+
+    test('encode drops non-destination values and round-trips', () {
+      final encoded = encodeRecordDestinationMemory({
+        'udn:uuid:a': 'USBHDD',
+        'udn:uuid:b': 'SOMETHING',
+      });
+      expect(encoded, '{"udn:uuid:a":"USBHDD"}');
+      expect(parseRecordDestinationMemory(encoded), {'udn:uuid:a': 'USBHDD'});
+    });
+
+    test('initial destination is the per-device memory or internal', () {
+      final memory = parseRecordDestinationMemory('{"udn:uuid:a":"USBHDD"}');
+      expect(initialRecordDestination(memory, regA), 'USBHDD');
+      // Another device's memory never applies to this one.
+      expect(initialRecordDestination(memory, regB), 'HDD');
+      expect(initialRecordDestination(const {}, regA), 'HDD');
+    });
+
+    test(
+      'notifier persists per device and a fresh container restores',
+      () async {
+        final store = InMemoryKeyValueStore();
+        final container = ProviderContainer(
+          overrides: [keyValueStoreProvider.overrideWithValue(store)],
+        );
+        addTearDown(container.dispose);
+        await container
+            .read(recordDestinationMemoryProvider.notifier)
+            .remember(regA, 'USBHDD');
+        await container
+            .read(recordDestinationMemoryProvider.notifier)
+            .remember(regB, 'HDD');
+        // A non-destination value is never stored.
+        await container
+            .read(recordDestinationMemoryProvider.notifier)
+            .remember(regA, 'SOMETHING');
+        expect(
+          await store.read('record_destinations'),
+          '{"udn:uuid:a":"USBHDD","udn:uuid:b":"HDD"}',
+        );
+
+        final restored = ProviderContainer(
+          overrides: [keyValueStoreProvider.overrideWithValue(store)],
+        );
+        addTearDown(restored.dispose);
+        restored.read(recordDestinationMemoryProvider);
+        await Future<void>.delayed(Duration.zero);
+        await Future<void>.delayed(Duration.zero);
+        expect(restored.read(recordDestinationMemoryProvider), {
+          'udn:uuid:a': 'USBHDD',
+          'udn:uuid:b': 'HDD',
+        });
+      },
+    );
+  });
+
   group('create request destination', () {
     test('the create item carries the internal destination', () {
       final xml = buildCreateItemXml(candidate('HDD'));
@@ -149,6 +240,15 @@ void main() {
         soap: SoapTransport(
           client: MockClient((request) async {
             seenBody = request.body;
+            // A manual create reads the list first to assign
+            // its unique event id (plan 197); it is empty here.
+            if (request.body.contains('X_GetRecordScheduleList')) {
+              return http.Response(
+                soapFixture('record_schedule_list_empty.xml'),
+                200,
+                headers: {'content-type': 'text/xml; charset=utf-8'},
+              );
+            }
             return http.Response(
               soapFixture('create_response.xml'),
               200,
@@ -179,6 +279,15 @@ void main() {
         soap: SoapTransport(
           client: MockClient((request) async {
             seenBody = request.body;
+            // A manual create reads the list first to assign
+            // its unique event id (plan 197); it is empty here.
+            if (request.body.contains('X_GetRecordScheduleList')) {
+              return http.Response(
+                soapFixture('record_schedule_list_empty.xml'),
+                200,
+                headers: {'content-type': 'text/xml; charset=utf-8'},
+              );
+            }
             return http.Response(
               soapFixture('create_response.xml'),
               200,

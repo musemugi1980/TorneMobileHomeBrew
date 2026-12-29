@@ -514,7 +514,30 @@ class DtcpProxy {
       _totalDuration != null &&
       _totalDuration > Duration.zero;
 
-  final _PlaintextQueue _queue = _PlaintextQueue();
+  _PlaintextQueue _queue = _PlaintextQueue();
+
+  /// Whether the upstream is suspended (fork import, mod.15):
+  /// the content stream and every retry loop are cut, the
+  /// loopback server stays up, and only [resumeUpstream]
+  /// brings the stream back. While set, player requests are
+  /// refused rather than re-acquiring the unit.
+  bool _upstreamSuspended = false;
+
+  /// Serialises [suspendUpstream] / [resumeUpstream] so a
+  /// release racing a resume cannot interleave their cuts
+  /// and restarts.
+  Future<void> _suspendResumeChain = Future<void>.value();
+
+  /// Whether the upstream is currently suspended.
+  bool get upstreamSuspended => _upstreamSuspended;
+
+  /// Chase counters carried across a suspension (fork
+  /// import, mod.15): the served/decoded plaintext totals
+  /// the write-head resume arithmetic reads. A resumed pump
+  /// seeds from these and rebases them onto the resumed
+  /// segment's start byte.
+  int _chaseServedPlainBytes = 0;
+  int _chaseDecodedPlainBytes = 0;
 
   /// The prefetch bound in force for this proxy: the caller's
   /// override (the playback buffer setting, plan 126) or the
@@ -792,7 +815,7 @@ class DtcpProxy {
   /// stream cannot resume mid-way and a fresh GET would serve
   /// it again from byte 0 into the same queue, corrupting what
   /// the player receives.
-  Future<void> _pump() async {
+  Future<void> _pump({double? resumeAtSeconds}) async {
     final stopwatch = Stopwatch()..start();
     var packets = 0;
     var plainBytes = 0;
@@ -804,14 +827,31 @@ class DtcpProxy {
     // plaintext bytes of overlap before queueing again. Both
     // stay unset for the first attempt, which pulls from the
     // head like any unseekable stream.
-    double? resumeAtSeconds;
+    // A chase resume after a suspension (fork import,
+    // mod.15) enters the loop like a write-head resume,
+    // with the counters seeded from the suspended segment
+    // for the rebase in the seeked branch below.
     var skipPlainBytes = 0;
     // Plaintext actually handed to the queue in chase mode.
     // Tracked apart from the decoded total (plainBytes): a
     // resume re-decodes its overlap, so the decoded count runs
     // ahead of the served position, and the chase arithmetic
     // needs both (see chase_resume.dart).
-    var chaseServedPlainBytes = 0;
+    var chaseServedPlainBytes = resumeAtSeconds != null
+        ? _chaseServedPlainBytes
+        : 0;
+    if (resumeAtSeconds != null) {
+      plainBytes = _chaseDecodedPlainBytes;
+    }
+    // The first attempt of a pump started by resumeUpstream
+    // is a suspension resume, not a write-head resume: the
+    // discarded queue's bank is gone, so serving restarts
+    // at the position the caller left, and the counters
+    // rebase onto the source's declared start byte (see
+    // the seeked branch below). Later attempts in this
+    // pump are ordinary write-head resumes and keep the
+    // byte-exact overlap discard.
+    var suspensionResume = resumeAtSeconds != null;
 
     void logEnd(String endKind) {
       _diag(
@@ -837,7 +877,7 @@ class DtcpProxy {
       Object? attemptError;
       var unexpectedEof = false;
       final basePackets = packets;
-      final basePlainBytes = plainBytes;
+      var basePlainBytes = plainBytes;
       try {
         _diag(
           DiagCategory.playback,
@@ -850,12 +890,33 @@ class DtcpProxy {
             resumeAtSeconds,
           );
           response = seeked.response;
-          skipPlainBytes = chaseSkipPlainBytes(
-            plainBytesServed: chaseServedPlainBytes,
-            plainBytesDecoded: plainBytes,
-            cipherBytesServed: _cipherBytes,
-            resumeStartCipherByte: seeked.startByte,
-          );
+          if (suspensionResume) {
+            suspensionResume = false;
+            // Rebase the chase counters onto this segment:
+            // the plain position of the source's start byte,
+            // by the suspended segment's plain/cipher ratio.
+            // Serving then continues from the left position
+            // instead of discarding forward to where the
+            // discarded bank had reached, and later
+            // write-head resumes stay absolute-consistent.
+            final basePlain = _cipherBytes > 0
+                ? seeked.startByte * plainBytes ~/ _cipherBytes
+                : 0;
+            chaseServedPlainBytes = basePlain;
+            plainBytes = basePlain;
+            basePlainBytes = basePlain;
+            _cipherBytes = seeked.startByte;
+            _chaseServedPlainBytes = basePlain;
+            _chaseDecodedPlainBytes = basePlain;
+            skipPlainBytes = 0;
+          } else {
+            skipPlainBytes = chaseSkipPlainBytes(
+              plainBytesServed: chaseServedPlainBytes,
+              plainBytesDecoded: plainBytes,
+              cipherBytesServed: _cipherBytes,
+              resumeStartCipherByte: seeked.startByte,
+            );
+          }
           _diag(
             DiagCategory.playback,
             'proxy: chase resume at ${resumeAtSeconds.toStringAsFixed(1)} s: '
@@ -889,13 +950,16 @@ class DtcpProxy {
         final iterator = StreamIterator<List<int>>(timed);
         _iterator = iterator;
         try {
-          while (!_stopRequested) {
+          while (!_stopRequested && !_upstreamSuspended) {
             if (_queue.bufferedBytes >= _prefetchCapBytes) {
               await _waitForDrain();
               continue;
             }
             if (!await iterator.moveNext()) {
-              if (_autoReconnect && _isLive && !_stopRequested) {
+              if (_autoReconnect &&
+                  _isLive &&
+                  !_stopRequested &&
+                  !_upstreamSuspended) {
                 unexpectedEof = true;
               }
               break;
@@ -927,6 +991,8 @@ class DtcpProxy {
               }
               _queue.add(piece);
               chaseServedPlainBytes += piece.length;
+              _chaseServedPlainBytes = chaseServedPlainBytes;
+              _chaseDecodedPlainBytes = plainBytes;
             }
             _noteProductionSample();
             if (packets > lastMilestone &&
@@ -956,6 +1022,7 @@ class DtcpProxy {
       // through to the ordinary end below.
       if (_isChaseRecording &&
           !_stopRequested &&
+          !_upstreamSuspended &&
           !_downstreamGone &&
           !_isCommittedRefusal(attemptError)) {
         final status = await _sampleChaseStatus();
@@ -983,7 +1050,7 @@ class DtcpProxy {
             if (_chaseWait > Duration.zero) {
               await Future<void>.delayed(_chaseWait);
             }
-            if (_stopRequested || _downstreamGone) {
+            if (_stopRequested || _upstreamSuspended || _downstreamGone) {
               _queue.close();
               return;
             }
@@ -999,6 +1066,7 @@ class DtcpProxy {
       // An error the reconnect machinery will not (or must not)
       // absorb surfaces exactly as it did before plan 129.
       if (attemptError != null &&
+          !_upstreamSuspended &&
           !(_autoReconnect &&
               _isLive &&
               !_stopRequested &&
@@ -1008,10 +1076,12 @@ class DtcpProxy {
         logError(attemptError);
         return;
       }
-      if (_stopRequested || _downstreamGone) {
+      if (_stopRequested || _upstreamSuspended || _downstreamGone) {
         _queue.close();
         logEnd(
-          _downstreamGone
+          _upstreamSuspended
+              ? 'suspended (upstream released)'
+              : _downstreamGone
               ? 'stopped (the player went away)'
               : 'stopped (session end)',
         );
@@ -1045,7 +1115,7 @@ class DtcpProxy {
         'plainBytes': plainBytes,
       });
       if (delay > Duration.zero) await Future<void>.delayed(delay);
-      if (_stopRequested || _downstreamGone) {
+      if (_stopRequested || _upstreamSuspended || _downstreamGone) {
         _queue.close();
         return;
       }
@@ -1085,6 +1155,7 @@ class DtcpProxy {
   /// player drains some of it or the session stops.
   Future<void> _waitForDrain() async {
     while (!_stopRequested &&
+        !_upstreamSuspended &&
         !_queue.isClosed &&
         _queue.bufferedBytes >= _prefetchCapBytes) {
       await _queue.waitChange();
@@ -1105,6 +1176,18 @@ class DtcpProxy {
   }
 
   Future<void> _handleLegacy(HttpRequest request) async {
+    if (_upstreamSuspended) {
+      // A released upstream stays released until an explicit
+      // resume (fork import, mod.15): a stray player retry
+      // must not silently re-acquire the tuner.
+      _diag(
+        DiagCategory.playback,
+        'proxy: rejecting a request while the upstream is suspended',
+      );
+      request.response.statusCode = HttpStatus.serviceUnavailable;
+      await request.response.close();
+      return;
+    }
     _requestCount++;
     final requestNo = _requestCount;
     if (_claimed) {
@@ -1159,7 +1242,10 @@ class DtcpProxy {
       // The player is gone (or the upstream failed through the
       // queue): stop pulling the content.
       _downstreamGone = true;
-      _stopRequested = true;
+      // A suspension cut the queue under this handler; that
+      // is not the player going away for good, and marking
+      // the session stopped would make the resume a no-op.
+      if (!_upstreamSuspended) _stopRequested = true;
       _queue.close();
       await _iterator?.cancel();
       try {
@@ -1168,8 +1254,150 @@ class DtcpProxy {
     }
   }
 
+  /// Runs [action] after any in-flight suspend/resume, so
+  /// the two never interleave (fork import, mod.15).
+  Future<void> _serialiseSuspendResume(Future<void> Function() action) {
+    final run = _suspendResumeChain.then((_) => action());
+    // The chain itself never fails: a failed action surfaces
+    // to its own caller, not to the next one in line.
+    _suspendResumeChain = run.then((_) {}, onError: (_) {});
+    return run;
+  }
+
+  /// Immediately drops the upstream stream — live, chase and
+  /// seekable recorded alike — and halts every retry loop
+  /// without stopping the loopback server, freeing the
+  /// unit's tuner / stream slot until [resumeUpstream]
+  /// (fork import, mod.15). Idempotent; a no-op once
+  /// stopped. The seekable window is retained (its plaintext
+  /// stays valid for the recording); the unseekable queue —
+  /// including a live timeshift bank — is discarded, so a
+  /// later resume starts at the live edge.
+  Future<void> suspendUpstream() =>
+      _serialiseSuspendResume(_suspendUpstreamNow);
+
+  Future<void> _suspendUpstreamNow() async {
+    if (_stopRequested || _upstreamSuspended) return;
+    _diag(
+      DiagCategory.playback,
+      'proxy: suspending the upstream stream '
+      '(kind=${_seekable
+          ? 'seekable'
+          : _isLive
+          ? 'live'
+          : _isChaseRecording
+          ? 'chase'
+          : 'recorded'})',
+    );
+    _eventLog?.call('upstream_suspend', {
+      'kind': _seekable
+          ? 'seekable'
+          : _isLive
+          ? 'live'
+          : _isChaseRecording
+          ? 'chase'
+          : 'recorded',
+    });
+    // The flag goes up first: every loop that could restart
+    // the stream checks it before re-asking.
+    _upstreamSuspended = true;
+    // Invalidate any serving handler: it wakes, sees its
+    // generation superseded, and ends its response.
+    ++_serveGeneration;
+    _window.currentGeneration = _serveGeneration;
+    _queue.close();
+    final producer = _producer;
+    _cancelProducer();
+    _window.notify();
+    final iterator = _iterator;
+    _iterator = null;
+    _fetcher.resetClient();
+    if (iterator != null) {
+      await iterator.cancel().timeout(
+        const Duration(seconds: 2),
+        onTimeout: () {},
+      );
+    }
+    final pump = _pumpFuture;
+    if (pump != null) {
+      await pump.timeout(const Duration(seconds: 2), onTimeout: () {});
+    }
+    if (producer != null) {
+      await producer.runFuture?.timeout(
+        const Duration(seconds: 2),
+        onTimeout: () {},
+      );
+    }
+  }
+
+  /// Re-establishes the upstream after [suspendUpstream]
+  /// (fork import, mod.15). Seekable recordings simply
+  /// un-suspend: the next ranged request establishes its
+  /// producer as usual. Unseekable streams restart their
+  /// pump — live at the live edge, a chase at [position]
+  /// when the caller knows it (a time seek, like a
+  /// write-head resume), anything else from its head.
+  /// [forceReauthenticate] runs the reconnect
+  /// re-authentication hook first when one is wired; the
+  /// playback session re-authenticates on its own path and
+  /// passes false here. Idempotent; a no-op when not
+  /// suspended or once stopped.
+  Future<void> resumeUpstream({
+    bool forceReauthenticate = false,
+    Duration? position,
+  }) => _serialiseSuspendResume(
+    () => _resumeUpstreamNow(
+      forceReauthenticate: forceReauthenticate,
+      position: position,
+    ),
+  );
+
+  Future<void> _resumeUpstreamNow({
+    required bool forceReauthenticate,
+    required Duration? position,
+  }) async {
+    if (_stopRequested || !_upstreamSuspended) return;
+    _diag(
+      DiagCategory.playback,
+      'proxy: resuming the upstream stream '
+      '(reauth=$forceReauthenticate)',
+    );
+    if (forceReauthenticate) {
+      await _reauthenticateForReconnect('resume');
+      if (_stopRequested) return;
+    }
+    _upstreamSuspended = false;
+    _eventLog?.call('upstream_resume');
+    if (_seekable) {
+      _window.notify();
+      return;
+    }
+    final chaseResumeSeconds =
+        _isChaseRecording && position != null && position > Duration.zero
+        ? position.inMicroseconds / 1e6
+        : null;
+    // A fresh segment: the discarded queue's bank estimate
+    // starts clean. The chase counters (and the cipher
+    // total they ratio against) survive a chase resume —
+    // they are what makes its overlap discard byte-exact —
+    // and reset for every other kind.
+    _queue = _PlaintextQueue();
+    _claimed = false;
+    _downstreamGone = false;
+    if (chaseResumeSeconds == null) {
+      _cipherBytes = 0;
+      _chaseServedPlainBytes = 0;
+      _chaseDecodedPlainBytes = 0;
+    }
+    _producedPlainBytes = 0;
+    _productionSamples.clear();
+    _lastProductionRate = null;
+    _pumpFuture = _pump(resumeAtSeconds: chaseResumeSeconds);
+  }
+
   Future<void> stop() async {
     _stopRequested = true;
+    _upstreamSuspended = true;
     _queue.close();
     final producer = _producer;
     _cancelProducer();
@@ -1262,7 +1490,8 @@ class DtcpProxy {
         if (!_isBusyRefusal(e) ||
             retries >= maxBusyRetries ||
             producer.cancelled ||
-            _stopRequested) {
+            _stopRequested ||
+            _upstreamSuspended) {
           rethrow;
         }
         final delay = busyRetryDelays[retries];
@@ -1274,7 +1503,7 @@ class DtcpProxy {
           'backoff',
         );
         await Future<void>.delayed(delay);
-        if (producer.cancelled || _stopRequested) {
+        if (producer.cancelled || _stopRequested || _upstreamSuspended) {
           throw StateError('the producer was superseded');
         }
       }
@@ -1291,7 +1520,7 @@ class DtcpProxy {
     try {
       var attempts = 0;
       var fellBackToPlain = false;
-      while (!producer.cancelled && !_stopRequested) {
+      while (!producer.cancelled && !_stopRequested && !_upstreamSuspended) {
         attempts++;
         final HttpClientResponse response;
         final int startByte;
@@ -1358,7 +1587,7 @@ class DtcpProxy {
           }
           response = tsr.response;
         }
-        if (producer.cancelled || _stopRequested) {
+        if (producer.cancelled || _stopRequested || _upstreamSuspended) {
           unawaited(_discardResponse(response));
           return;
         }
@@ -1427,7 +1656,7 @@ class DtcpProxy {
     var produced = 0;
     var firstPlainLogged = false;
     try {
-      while (!producer.cancelled && !_stopRequested) {
+      while (!producer.cancelled && !_stopRequested && !_upstreamSuspended) {
         if (_window.producerShouldPause) {
           // Bounded wait (plan 80): the pin generation rules
           // should keep a missed notification from mattering,
@@ -1560,6 +1789,21 @@ class DtcpProxy {
       return;
     }
 
+    if (_upstreamSuspended) {
+      // As in the legacy handler: a released recorded stream
+      // stays released until an explicit resume, however
+      // often the player retries its range request.
+      _diag(
+        DiagCategory.playback,
+        'proxy: rejecting a seekable request while the '
+        'upstream is suspended',
+      );
+      response.statusCode = HttpStatus.serviceUnavailable;
+      response.contentLength = 0;
+      await response.close();
+      return;
+    }
+
     // A new GET supersedes the previous one (the player opens a
     // fresh connection per seek and abandons the old one).
     final generation = ++_serveGeneration;
@@ -1637,7 +1881,9 @@ class DtcpProxy {
     try {
       await response.flush();
       while (pos <= reqEnd) {
-        if (generation != _serveGeneration || _stopRequested) {
+        if (generation != _serveGeneration ||
+            _stopRequested ||
+            _upstreamSuspended) {
           _diag(
             DiagCategory.playback,
             'proxy: request #$requestNo superseded at byte $pos',
@@ -1690,7 +1936,9 @@ class DtcpProxy {
             // mid-stream failure has always produced.
             var reconnected = false;
             Object? lastError = error;
-            while (!_stopRequested && generation == _serveGeneration) {
+            while (!_stopRequested &&
+                !_upstreamSuspended &&
+                generation == _serveGeneration) {
               final delay = _backoffForAttempt(consecutiveReconnectErrors);
               consecutiveReconnectErrors++;
               _diag(
@@ -1708,7 +1956,11 @@ class DtcpProxy {
               if (delay > Duration.zero) {
                 await Future<void>.delayed(delay);
               }
-              if (_stopRequested || generation != _serveGeneration) break;
+              if (_stopRequested ||
+                  _upstreamSuspended ||
+                  generation != _serveGeneration) {
+                break;
+              }
               _fetcher.resetClient();
               if (_shouldReauthenticate(
                 lastError,
@@ -1716,7 +1968,11 @@ class DtcpProxy {
               )) {
                 await _reauthenticateForReconnect('seekable');
               }
-              if (_stopRequested || generation != _serveGeneration) break;
+              if (_stopRequested ||
+                  _upstreamSuspended ||
+                  generation != _serveGeneration) {
+                break;
+              }
               _cancelProducer();
               final retry = _startProducer(pos);
               try {
@@ -1832,7 +2088,11 @@ class DtcpProxy {
             if (delay > Duration.zero) {
               await Future<void>.delayed(delay);
             }
-            if (_stopRequested || generation != _serveGeneration) break;
+            if (_stopRequested ||
+                _upstreamSuspended ||
+                generation != _serveGeneration) {
+              break;
+            }
             _fetcher.resetClient();
           }
         } else {

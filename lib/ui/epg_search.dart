@@ -62,18 +62,23 @@ List<int> epgSearchGenreValues(List<EpgGuide> guides) =>
 /// Searches [guides] (every band the app holds) for events
 /// matching [query] and, when given, [genreLevel1].
 ///
-/// An empty (or whitespace-only) query matches every event,
-/// so a genre alone can drive the search; the screen only
-/// runs the search once the viewer has entered one of the
-/// two. Results are sorted by start time, earliest first,
-/// across bands and channels alike.
+/// Only programmes that have not ended at [now] are returned:
+/// a programme currently on air stays in the results even
+/// though it started before [now], while one whose end is
+/// at or before [now] is excluded. An empty (or
+/// whitespace-only) query matches every such event, so a
+/// genre alone can drive the search; the screen only runs
+/// the search once the viewer has entered one of the two.
+/// Results are sorted by start time, earliest first, across
+/// bands and channels alike.
 List<EpgSearchHit> searchEpgProgrammes({
   required List<EpgGuide> guides,
+  required DateTime now,
   String query = '',
   int? genreLevel1,
 }) {
   return EpgSearchIndex.fromGuides(guides)
-      .search(query: query, genreLevel1: genreLevel1);
+      .search(now: now, query: query, genreLevel1: genreLevel1);
 }
 
 /// A search-ready view of an EPG dataset (plan 98): every
@@ -125,12 +130,19 @@ class EpgSearchIndex {
 
   /// The events matching [query] and, when given,
   /// [genreLevel1], in start order (see [searchEpgProgrammes]
-  /// for the matching rules).
-  List<EpgSearchHit> search({String query = '', int? genreLevel1}) {
+  /// for the matching rules). Programmes that ended at or
+  /// before [now] are excluded; currently airing and future
+  /// programmes remain.
+  List<EpgSearchHit> search({
+    required DateTime now,
+    String query = '',
+    int? genreLevel1,
+  }) {
     final needle = query.trim().toLowerCase();
     return [
       for (final entry in _entries)
-        if ((genreLevel1 == null || entry.event.genreLevel1 == genreLevel1) &&
+        if (entry.event.end.isAfter(now) &&
+            (genreLevel1 == null || entry.event.genreLevel1 == genreLevel1) &&
             (needle.isEmpty || entry.searchText.contains(needle)))
           EpgSearchHit(service: entry.service, event: entry.event),
     ];

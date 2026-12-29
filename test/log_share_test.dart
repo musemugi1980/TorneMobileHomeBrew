@@ -143,6 +143,61 @@ void main() {
       expect(channelCalls, isEmpty);
     });
 
+    test('latestOnly shares only the newest debug log', () async {
+      final docs = await tempDir('tmhb_share_latest');
+      final stagingParent = await tempDir('tmhb_share_latest_stage');
+      final logDir = Directory('${docs.path}/debug_logs');
+      await writeFile(logDir, 'tmhb-debug-20261117-090000-000.log', 'old\n');
+      await writeFile(logDir, 'tmhb-debug-20261117-120000-000.log', 'new\n');
+      await writeFile(logDir, 'playback_events.log', 'ring\n');
+      final sharer = DebugLogSharer(
+        storeDirectory: docs,
+        stagingDirectory: () async => stagingParent,
+        supported: true,
+      );
+      final outcome = await sharer.share(latestOnly: true);
+      expect(outcome, DebugLogShareOutcome.shared);
+      expect(channelCalls, hasLength(1));
+      final args = channelCalls.single.arguments as Map<dynamic, dynamic>;
+      expect(args['paths'], [
+        '${stagingParent.path}/$logShareStagingDirName/'
+            'tmhb-debug-20261117-120000-000.log',
+      ]);
+    });
+
+    test('latestOnly falls back to the playback ring alone', () async {
+      final docs = await tempDir('tmhb_share_latest_ring');
+      final stagingParent = await tempDir('tmhb_share_latest_ring_stage');
+      await writeFile(
+        Directory('${docs.path}/debug_logs'),
+        'playback_events.log',
+        'ring\n',
+      );
+      final sharer = DebugLogSharer(
+        storeDirectory: docs,
+        stagingDirectory: () async => stagingParent,
+        supported: true,
+      );
+      expect(await sharer.share(latestOnly: true), DebugLogShareOutcome.shared);
+      final args = channelCalls.single.arguments as Map<dynamic, dynamic>;
+      expect(args['paths'], [
+        '${stagingParent.path}/$logShareStagingDirName/playback_events.log',
+      ]);
+    });
+
+    test('latestDebugLogFile picks newest, null when empty', () {
+      expect(latestDebugLogFile(const []), isNull);
+      final files = [
+        File('/x/debug_logs/playback_events.log'),
+        File('/x/debug_logs/tmhb-debug-20261117-090000-000.log'),
+        File('/x/debug_logs/tmhb-debug-20261117-120000-000.log'),
+      ];
+      expect(
+        latestDebugLogFile(files)!.path,
+        '/x/debug_logs/tmhb-debug-20261117-120000-000.log',
+      );
+    });
+
     test('shares staged copies with their paths and the origin', () async {
       final docs = await tempDir('tmhb_share_ok');
       final stagingParent = await tempDir('tmhb_share_ok_stage');

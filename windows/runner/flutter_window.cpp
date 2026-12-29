@@ -44,6 +44,18 @@ bool FlutterWindow::OnCreate() {
                                     ->GetRegistrarForPlugin("AkeSocket"));
   AkeSocketRegister(ake_registrar, GetHandle());
 
+  // The mini-player window control channel, registered the same
+  // way as the AKE socket hub above.
+  auto* window_registrar =
+      flutter::PluginRegistrarManager::GetInstance()
+          ->GetRegistrar<flutter::PluginRegistrarWindows>(
+              flutter_controller_->engine()->GetRegistrarForPlugin(
+                  "WindowControl"));
+  mini_window_control_ = std::make_unique<MiniWindowControl>();
+  mini_window_control_->Register(
+      window_registrar, GetHandle(),
+      flutter_controller_->view()->GetNativeWindow());
+
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -59,6 +71,9 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  // Remove the mini player's child subclass before the Flutter
+  // view it is attached to goes away.
+  mini_window_control_.reset();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
@@ -75,6 +90,17 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   // Flutter sees them (they are not window input).
   if (AkeSocketHandleMessage(message, wparam, lparam)) {
     return 0;
+  }
+
+  // The mini player's frame messages come before Flutter's
+  // handling: its full-client sizing and resize hit testing
+  // decide what the child view sees.
+  if (mini_window_control_) {
+    LRESULT mini_result = 0;
+    if (mini_window_control_->HandleMessage(message, wparam, lparam,
+                                            &mini_result)) {
+      return mini_result;
+    }
   }
 
   // Give Flutter, including plugins, an opportunity to handle window messages.

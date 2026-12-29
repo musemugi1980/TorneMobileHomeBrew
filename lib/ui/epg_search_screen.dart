@@ -5,14 +5,16 @@
 /// form — as a tap on the guide grid (see
 /// [showEpgEventDetail]).
 ///
-/// Both bands are searched together: the viewer thinks in
+/// All bands are searched together: the viewer thinks in
 /// programmes, not in broadcasting types, and the
-/// terrestrial / BS split is a guide-grid concern. A band
+/// terrestrial / BS / CS split is a guide-grid concern. A band
 /// whose guide is still loading or failed to load simply
 /// contributes nothing yet; the other band's hits are
 /// shown. The search runs over the full dataset, including
 /// subchannels the guide grid may be set to hide — finding
-/// a programme is the point of searching for it.
+/// a programme is the point of searching for it. Programmes
+/// that have already ended are excluded, while programmes
+/// currently on air remain in the results.
 ///
 /// Plan 98: the search runs over an [EpgSearchIndex] built
 /// once per dataset (see epg_search.dart), and keystrokes
@@ -26,6 +28,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../app/bs_epg_providers.dart';
+import '../app/cs_epg_providers.dart';
 import '../app/state.dart';
 import '../core/core.dart';
 import 'epg_reserved.dart';
@@ -63,6 +66,7 @@ class _EpgSearchScreenState extends ConsumerState<EpgSearchScreen> {
   EpgSearchIndex? _index;
   EpgGuide? _indexedTerrestrial;
   EpgGuide? _indexedBs;
+  EpgGuide? _indexedCs;
 
   /// How long typing may pause before its search runs.
   static const Duration queryDebounce = Duration(milliseconds: 200);
@@ -91,13 +95,15 @@ class _EpgSearchScreenState extends ConsumerState<EpgSearchScreen> {
     });
   }
 
-  EpgSearchIndex _indexFor(EpgGuide? terrestrial, EpgGuide? bs) {
+  EpgSearchIndex _indexFor(EpgGuide? terrestrial, EpgGuide? bs, EpgGuide? cs) {
     if (_index == null ||
         !identical(terrestrial, _indexedTerrestrial) ||
-        !identical(bs, _indexedBs)) {
-      _index = EpgSearchIndex.fromGuides([?terrestrial, ?bs]);
+        !identical(bs, _indexedBs) ||
+        !identical(cs, _indexedCs)) {
+      _index = EpgSearchIndex.fromGuides([?terrestrial, ?bs, ?cs]);
       _indexedTerrestrial = terrestrial;
       _indexedBs = bs;
+      _indexedCs = cs;
     }
     return _index!;
   }
@@ -106,8 +112,9 @@ class _EpgSearchScreenState extends ConsumerState<EpgSearchScreen> {
   Widget build(BuildContext context) {
     final terrestrial = ref.watch(epgGuideProvider(widget.reg)).value;
     final bs = ref.watch(bsEpgGuideProvider(widget.reg)).value;
-    final guides = <EpgGuide>[?terrestrial, ?bs];
-    final index = _indexFor(terrestrial, bs);
+    final cs = ref.watch(csEpgGuideProvider(widget.reg)).value;
+    final guides = <EpgGuide>[?terrestrial, ?bs, ?cs];
+    final index = _indexFor(terrestrial, bs, cs);
     final genreValues = index.genreValues;
     // A genre picked before the data (re)loaded may not
     // exist in the current dataset; fall back to "all"
@@ -116,7 +123,11 @@ class _EpgSearchScreenState extends ConsumerState<EpgSearchScreen> {
     final genre = genreValues.contains(_genreLevel1) ? _genreLevel1 : null;
     final searched = _appliedQuery.trim().isNotEmpty || genre != null;
     final hits = searched
-        ? index.search(query: _appliedQuery, genreLevel1: genre)
+        ? index.search(
+            now: DateTime.now(),
+            query: _appliedQuery,
+            genreLevel1: genre,
+          )
         : const <EpgSearchHit>[];
 
     return Scaffold(

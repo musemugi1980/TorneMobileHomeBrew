@@ -111,6 +111,17 @@ void main() {
       );
     });
 
+    test('the first-run default is full software on TV only', () {
+      expect(
+        defaultVideoHwdecMode(isTv: true),
+        VideoHwdecMode.software,
+      );
+      expect(
+        defaultVideoHwdecMode(isTv: false),
+        VideoHwdecMode.auto,
+      );
+    });
+
     test('every mode has a label and a description', () {
       for (final mode in VideoHwdecMode.values) {
         expect(mode.shortLabel, isNotEmpty);
@@ -129,9 +140,12 @@ void main() {
       keyValues = InMemoryKeyValueStore();
     });
 
-    ProviderContainer makeContainer() {
+    ProviderContainer makeContainer({AppVariant variant = AppVariant.standard}) {
       final container = ProviderContainer(
-        overrides: [keyValueStoreProvider.overrideWithValue(keyValues)],
+        overrides: [
+          keyValueStoreProvider.overrideWithValue(keyValues),
+          appVariantProvider.overrideWithValue(variant),
+        ],
       );
       addTearDown(container.dispose);
       return container;
@@ -161,6 +175,33 @@ void main() {
       container.read(videoHwdecModeProvider);
       await flush();
       expect(container.read(videoHwdecModeProvider), VideoHwdecMode.auto);
+    });
+
+    test('on TV, nothing stored means full software (plan 193)', () async {
+      final container = makeContainer(variant: AppVariant.tv);
+      container.read(videoHwdecModeProvider);
+      await flush();
+      expect(container.read(videoHwdecModeProvider), VideoHwdecMode.software);
+      // The first-run default is a starting value only: the
+      // restore must not persist it over a future choice.
+      expect(await keyValues.read('video_hwdec_mode'), isNull);
+    });
+
+    test('on TV, a stored mode wins over the first-run default', () async {
+      await keyValues.write('video_hwdec_mode', 'auto');
+      final container = makeContainer(variant: AppVariant.tv);
+      container.read(videoHwdecModeProvider);
+      await flush();
+      expect(container.read(videoHwdecModeProvider), VideoHwdecMode.auto);
+
+      await keyValues.write('video_hwdec_mode', 'mpeg2Software');
+      final container2 = makeContainer(variant: AppVariant.tv);
+      container2.read(videoHwdecModeProvider);
+      await flush();
+      expect(
+        container2.read(videoHwdecModeProvider),
+        VideoHwdecMode.mpeg2Software,
+      );
     });
 
     test('set writes the mode name through to the store', () async {
@@ -249,6 +290,27 @@ void main() {
       expect(await keyValues.read('video_hwdec_mode'), isNull);
     });
 
+    testWidgets('on TV with nothing stored, full software is shown', (
+      tester,
+    ) async {
+      await pumpSetting(
+        tester,
+        InMemoryKeyValueStore(),
+        variant: AppVariant.tv,
+      );
+      expect(find.text('すべてソフトウェア'), findsOneWidget);
+    });
+
+    testWidgets('on TV a stored auto is shown, not the TV default', (
+      tester,
+    ) async {
+      final keyValues = InMemoryKeyValueStore();
+      await keyValues.write('video_hwdec_mode', 'auto');
+      await pumpSetting(tester, keyValues, variant: AppVariant.tv);
+      await tester.pump();
+      expect(find.text('自動'), findsOneWidget);
+    });
+
     testWidgets('on TV the picker opens with the current mode focused', (
       tester,
     ) async {
@@ -259,15 +321,17 @@ void main() {
         variant: AppVariant.tv,
       );
 
-      await tester.tap(find.text('自動'));
+      // Nothing stored on TV: the mode in force is the
+      // first-run default, full software (plan 193).
+      await tester.tap(find.text('すべてソフトウェア'));
       await tester.pumpAndSettle();
       expect(find.byType(AlertDialog), findsOneWidget);
 
       // The focused row is the one for the mode in force
-      // (auto): its ListTile inside the dialog (plan 134).
+      // (software): its ListTile inside the dialog (plan 134).
       final autoTile = find.descendant(
         of: find.byType(AlertDialog),
-        matching: find.widgetWithText(ListTile, '自動'),
+        matching: find.widgetWithText(ListTile, 'すべてソフトウェア'),
       );
       expect(autoTile, findsOneWidget);
       expect(focusIsInside(autoTile), isTrue);
