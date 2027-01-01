@@ -177,6 +177,7 @@ class SelectedPixelaHostNotifier extends Notifier<String?> {
     final store = ref.watch(keyValueStoreProvider);
     Future.microtask(() async {
       final value = await store.read(_key);
+      if (!ref.mounted) return;
       if (value != null && state == null) state = value;
     });
     return null;
@@ -245,6 +246,7 @@ class SelectedGenericDtcpHostNotifier extends Notifier<String?> {
     final store = ref.watch(keyValueStoreProvider);
     Future.microtask(() async {
       final value = await store.read(_key);
+      if (!ref.mounted) return;
       if (value != null && state == null) state = value;
     });
     return null;
