@@ -292,6 +292,17 @@ abstract interface class MetadataService {
   Future<Map<int, List<int>>> getChannelLogos(int broadcastingType);
 }
 
+/// A session that can move a recording by time alone, for
+/// sources that report no byte positions. The player re-opens
+/// the session's media URI after [seekRecording] completes; the
+/// answer is the time that stream starts at.
+abstract interface class TimeSeekSession {
+  Future<Duration> seekRecording(
+    Duration target,
+    Future<void> Function() detach,
+  );
+}
+
 /// A running playback session (Phase 5): the player reads the
 /// decrypted stream from [mediaUri] (a loopback URL) until [stop]
 /// tears the session down. [stop] is idempotent — stopping an

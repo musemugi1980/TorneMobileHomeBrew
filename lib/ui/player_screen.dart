@@ -248,6 +248,7 @@ import 'player_track_policy.dart';
 import 'player_tv_controls.dart';
 import 'player_volume.dart';
 import 'player_zap_policy.dart';
+import 'widgets.dart' show showSnack;
 
 /// A channel the viewer can move to from inside the
 /// player (live viewing only): the name the header strip
@@ -330,6 +331,7 @@ class PlayerScreen extends ConsumerStatefulWidget {
     required this.session,
     this.live = false,
     this.initialStart,
+    this.timeSeekDuration,
     this.onResumePosition,
     this.loadChapters,
     this.zapTargets,
@@ -366,6 +368,12 @@ class PlayerScreen extends ConsumerStatefulWidget {
   /// so the proxy's time-seek path establishes the stream at
   /// that position from the first byte.
   final Duration? initialStart;
+
+  /// The recording's length when its source can only be moved by
+  /// time (see [TimeSeekSession]): each seek then re-opens the
+  /// stream, and the positions shown are offset by where it
+  /// starts. Null for everything mpv can seek itself.
+  final Duration? timeSeekDuration;
 
   /// Where the position a recording was stopped at goes when
   /// this screen closes (plan 102): the unit is told, so its
@@ -867,6 +875,103 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   /// to land, so two opens never race on the one player.
   bool _opening = false;
 
+  /// Time-only seek state ([PlayerScreen.timeSeekDuration]):
+  /// where the open stream starts within the recording, the
+  /// seek under way, and the latest one asked for meanwhile.
+  Duration _timeBase = Duration.zero;
+  Duration? _activeSeek;
+  Duration? _pendingSeek;
+  bool _timeSeeking = false;
+
+  bool get _timeSeekOnly => widget.timeSeekDuration != null;
+
+  /// The positions the controls show. During a time-only seek
+  /// the player passes through zero, which is not a position in
+  /// the recording.
+  late final Stream<Duration> _controlsPosition = _timeSeekOnly
+      ? _player.stream.position
+            .where((_) => !_timeSeeking)
+            .map((position) => _timeBase + position)
+      : _player.stream.position;
+  late final Stream<Duration> _controlsDuration = _timeSeekOnly
+      ? const Stream<Duration>.empty()
+      : _player.stream.duration;
+  Duration get _controlsInitialPosition =>
+      _timeSeekOnly ? _lastPosition : _player.state.position;
+  Duration get _controlsInitialDuration =>
+      widget.timeSeekDuration ?? _player.state.duration;
+
+  /// Moves a time-only recording to [wanted]. Requests arriving
+  /// during a seek collapse into the latest. A failure leaves
+  /// the interruption notice up, whose resume asks again.
+  Future<void> _seekByTime(Duration wanted, {bool resuming = false}) async {
+    final session = _session;
+    if (session is! TimeSeekSession || !mounted) return;
+    if (!resuming &&
+        (_opening || _pausedByBackground || _releasedByBackgroundIdle)) {
+      return;
+    }
+    final end = widget.timeSeekDuration! - const Duration(seconds: 1);
+    _pendingSeek = wanted > end
+        ? end
+        : wanted < Duration.zero
+        ? Duration.zero
+        : wanted;
+    if (_timeSeeking) return;
+    _timeSeeking = true;
+    final play = resuming || _interrupted || _playingNow || _completed;
+    _stallTimer?.cancel();
+    try {
+      while (_pendingSeek != null) {
+        final goal = _pendingSeek!;
+        _activeSeek = goal;
+        _pendingSeek = null;
+        final landed = await (session as TimeSeekSession).seekRecording(
+          goal,
+          () async {
+            if (mounted) await _player.stop();
+          },
+        );
+        if (!mounted) return;
+        _diag(
+          DiagCategory.genericRecording,
+          'seek: asked ${goal.inSeconds}s, landed ${landed.inSeconds}s',
+        );
+        _timeBase = landed;
+        _lastPosition = landed;
+        if (_pendingSeek != null) continue;
+        await _player.open(
+          Media(_session.mediaUri.toString()),
+          play: play && !_pausedByBackground,
+        );
+        if (!mounted) return;
+        _completed = false;
+        _bufferingSincePlaying = false;
+        _applyEffectiveVolume();
+        if (_playbackRate != 1.0) await _player.setRate(_playbackRate);
+        if (!mounted) return;
+        if (landed == Duration.zero && goal >= skipSeekStep) {
+          showSnack(context, '移動先の時刻が機器から返されなかったため、先頭から再生します');
+        }
+      }
+    } catch (e) {
+      _diag(
+        DiagCategory.genericRecording,
+        'seek failed: ${e is NasneError ? '${e.category.name} ${e.code ?? ''}' : e.runtimeType}',
+      );
+      if (!mounted) return;
+      _lastPosition = _pendingSeek ?? _activeSeek ?? _lastPosition;
+      setState(() {
+        _interrupted = true;
+        _interruptDetail = '再生位置を変更できませんでした';
+      });
+    } finally {
+      _pendingSeek = null;
+      _activeSeek = null;
+      _timeSeeking = false;
+    }
+  }
+
   /// Live timeshift state (plan 175; see
   /// player_live_timeshift_policy.dart): the once-a-second
   /// watch, the lag behind the live edge as the proxy's
@@ -1114,6 +1219,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     _subscriptions.add(
       _player.stream.completed.listen((completed) {
         _diag(DiagCategory.playback, 'player: completed=$completed');
+        // A seek's cut ends the old stream; that is not the end
+        // of the recording.
+        if (_timeSeeking) return;
         _completed = completed;
         if (completed) {
           _ring('completed', {
@@ -1134,7 +1242,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     );
     _subscriptions.add(
       _player.stream.position.listen((position) {
-        _lastPosition = position;
+        if (_timeSeeking) return;
+        _lastPosition = _timeBase + position;
         _updateChapterReadAhead(position);
         _updateNextCountdown(position);
         // The freeze watch's heartbeat (plan 175): any
@@ -1147,7 +1256,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     );
     _subscriptions.add(
       _player.stream.duration.listen((duration) {
-        _lastDuration = duration;
+        _lastDuration = widget.timeSeekDuration ?? duration;
       }),
     );
     _subscriptions.add(
@@ -1190,6 +1299,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     _subscriptions.add(
       _player.stream.error.listen((error) {
         _diag(DiagCategory.playback, 'player: error: $error');
+        // The expected echo of the seek's cut.
+        if (_timeSeeking) return;
         if (_zapping) {
           // An error surfacing during a channel switch may
           // belong to the channel being left (its proxy is
@@ -1652,6 +1763,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     // A background pause stops playback on purpose; the
     // stall watch must not turn it into an interruption.
     if (_pausedByBackground || _releasedByBackgroundIdle) return;
+    if (_timeSeeking) return;
     if (!playbackStoppedEarly(
       alreadyPlaying: _playing,
       completed: _completed,
@@ -1732,6 +1844,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         _releasedByBackgroundIdle = false;
         _pausedByBackground = false;
         _backgroundPausedAt = null;
+      }
+      if (_timeSeekOnly) {
+        // mpv cannot start this stream mid-way; the seek
+        // re-opens it there, and reports its own failure.
+        await _seekByTime(_lastPosition, resuming: true);
+        _opening = false;
+        return;
       }
       await _player.open(
         Media(
@@ -2720,6 +2839,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   /// as the demuxer settles, so this is an observation,
   /// not a one-shot read.
   Future<void> _observeSeekable() async {
+    if (_timeSeekOnly) {
+      _seekable.value = true;
+      return;
+    }
     final platform = _player.platform;
     if (platform is! NativePlayer) return;
     try {
@@ -2748,10 +2871,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   /// already under way.
   Future<void> _skipSeek(Duration offset) async {
     final target = skipSeekTarget(
-      position: _player.state.position,
+      position: _pendingSeek ?? _activeSeek ?? _controlsInitialPosition,
       offset: offset,
-      duration: _player.state.duration,
+      duration: _controlsInitialDuration,
     );
+    if (_timeSeekOnly) return _seekByTime(target);
     _diag(
       DiagCategory.playback,
       'player: skip seek by ${offset.inSeconds}s '
@@ -2770,6 +2894,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   /// is classified on the error stream like a skip's (see
   /// [_skipSeek]).
   Future<void> _seekToPosition(Duration target) async {
+    if (_timeSeekOnly) return _seekByTime(target);
     _diag(
       DiagCategory.playback,
       'player: seek to ${target.inSeconds}s (plan 147)',
@@ -3347,11 +3472,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     if (clickOsd) {
       return PlayerClickOsd(
         playingStream: _player.stream.playing,
-        positionStream: _player.stream.position,
-        durationStream: _player.stream.duration,
+        positionStream: _controlsPosition,
+        durationStream: _controlsDuration,
         initialPlaying: _player.state.playing,
-        initialPosition: _player.state.position,
-        initialDuration: _player.state.duration,
+        initialPosition: _controlsInitialPosition,
+        initialDuration: _controlsInitialDuration,
         onTogglePlay: () => _player.playOrPause(),
         live: widget.live,
         chapters: _chapters,
@@ -3408,11 +3533,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   Widget _tvControls(VideoState state) {
     return TvVideoControls(
       playingStream: _player.stream.playing,
-      positionStream: _player.stream.position,
-      durationStream: _player.stream.duration,
+      positionStream: _controlsPosition,
+      durationStream: _controlsDuration,
       initialPlaying: _player.state.playing,
-      initialPosition: _player.state.position,
-      initialDuration: _player.state.duration,
+      initialPosition: _controlsInitialPosition,
+      initialDuration: _controlsInitialDuration,
       seekable: _seekable,
       live: widget.live,
       chapters: _chapters,
@@ -3691,8 +3816,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     });
     final volume = ref.watch(playerVolumeProvider);
     final muted = ref.watch(playerMutedProvider);
+    // The stock controls seek the player directly, so a
+    // time-only recording uses the app's own on every platform.
     final clickOsd =
-        Platform.isWindows && !_tvVariant && ref.watch(playerClickOsdProvider);
+        !_tvVariant &&
+        (_timeSeekOnly ||
+            (Platform.isWindows && ref.watch(playerClickOsdProvider)));
     final mediaSize = MediaQuery.sizeOf(context);
     _videoViewportSize = _miniActive
         ? mediaSize

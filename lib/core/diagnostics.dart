@@ -82,6 +82,11 @@ enum DiagCategory {
   /// window parameters and result counts (design: docs/
   /// regza-reservation-design.md, EPG phase).
   regzaEpg,
+
+  /// Recording playback on generic DTCP-IP devices: the chosen
+  /// resource's seek capabilities, start / end, and time-only
+  /// seeks (docs/generic-dtcp-live-design.md section 9).
+  genericRecording,
 }
 
 /// A category-filtered diagnostics sink handle.

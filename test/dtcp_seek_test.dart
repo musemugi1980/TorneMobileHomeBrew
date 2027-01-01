@@ -91,6 +91,10 @@ class FakeNasneSource {
   /// a closed peer is not observable from here — dart:io and
   /// kernel buffers absorb the writes regardless.)
   int refuse512First = 0;
+
+  /// Report the landing time without the byte mapping, as a
+  /// device offering only the DLNA time seek does.
+  bool timeOnly = false;
   int refusedCount = 0;
   bool slowFirstTimeSeekBody = false;
   int slowChunksWritten = 0;
@@ -175,7 +179,9 @@ class FakeNasneSource {
         startByte = (byteForTime(t) ~/ 192) * 192;
         request.response.headers.set(
           'TimeSeekRange.dlna.org',
-          'npt=${t.toStringAsFixed(3)}-'
+          timeOnly
+              ? 'npt=${t.toStringAsFixed(3)}-'
+              : 'npt=${t.toStringAsFixed(3)}-'
           '${durationSeconds.toStringAsFixed(3)}/'
           '${durationSeconds.toStringAsFixed(3)} '
           'bytes=$startByte-${plaintext.length - 1}/'
@@ -296,6 +302,121 @@ void main() {
       client.close();
     }
   }
+
+  group('time-only recording seek', () {
+    Future<(DtcpProxy, DtcpMediaFetcher)> startTimeOnly(
+      FakeNasneSource source,
+    ) async {
+      source.timeOnly = true;
+      await source.start();
+      final fetcher = DtcpMediaFetcher();
+      final proxy = await DtcpProxy.start(
+        contentUrl: source.url,
+        keyForLabel: (_) async => exchangeKey,
+        fetcher: fetcher,
+        totalDuration: const Duration(seconds: 600),
+      );
+      return (proxy, fetcher);
+    }
+
+    test('the npt start parses in both forms', () {
+      expect(
+        DtcpMediaFetcher.timeSeekStart('npt=1:29:55.250-1:30:00/1:30:00'),
+        5395.25,
+      );
+      expect(DtcpMediaFetcher.timeSeekStart('npt=10.400-*/600'), 10.4);
+      expect(DtcpMediaFetcher.timeSeekStart('bytes=0-1/2'), isNull);
+      expect(DtcpMediaFetcher.timeSeekStart(null), isNull);
+    });
+
+    test('a time without bytes is never offered as a map point', () async {
+      final source = linearSource()..timeOnly = true;
+      await source.start();
+      final fetcher = DtcpMediaFetcher();
+      try {
+        final seek = await fetcher.openContentAtTime(source.url, 300);
+        expect(seek.startSeconds, isNull);
+        expect(seek.reportedSeconds, 300);
+        await seek.response.drain<void>();
+      } finally {
+        fetcher.close();
+        await source.stop();
+      }
+    });
+
+    test('each seek re-opens the stream at the asked time', () async {
+      final source = linearSource();
+      final (proxy, fetcher) = await startTimeOnly(source);
+      try {
+        expect((await fetch(proxy.uri)).$3, plain);
+        for (final second in [599, 589, 599, 0]) {
+          final target = Duration(seconds: second);
+          expect(await proxy.seekRecording(target, () async {}), target);
+          final (status, _, body) = await fetch(proxy.uri);
+          expect(status, HttpStatus.ok);
+          final offset = (source.byteForTime(second.toDouble()) ~/ 192) * 192;
+          expect(body, Uint8List.sublistView(plain, offset));
+        }
+        expect(source.requestedTimes, [599.0, 589.0, 599.0]);
+      } finally {
+        await proxy.stop();
+        fetcher.close();
+        await source.stop();
+      }
+    });
+
+    test('a seek leaves a player mid-stream without ending the session',
+        () async {
+      final source = linearSource()..chunkedBodyWrites = true;
+      final (proxy, fetcher) = await startTimeOnly(source);
+      final client = HttpClient();
+      try {
+        final response = await (await client.getUrl(proxy.uri)).close();
+        final reading = response.listen((_) {}, onError: (_) {});
+        reading.pause();
+        const target = Duration(seconds: 300);
+        final landed = await proxy.seekRecording(target, () async {
+          await reading.cancel();
+          client.close(force: true);
+        });
+        expect(landed, target);
+        final offset = (source.byteForTime(300) ~/ 192) * 192;
+        expect(
+          (await fetch(proxy.uri)).$3,
+          Uint8List.sublistView(plain, offset),
+        );
+      } finally {
+        client.close(force: true);
+        await proxy.stop();
+        fetcher.close();
+        await source.stop();
+      }
+    });
+
+    test('a refused seek can be asked again', () async {
+      final source = linearSource();
+      final (proxy, fetcher) = await startTimeOnly(source);
+      try {
+        await fetch(proxy.uri);
+        source.refuse512First = DtcpProxy.maxBusyRetries + 1;
+        const target = Duration(seconds: 300);
+        await expectLater(
+          proxy.seekRecording(target, () async {}),
+          throwsA(isA<NasneError>()),
+        );
+        expect(await proxy.seekRecording(target, () async {}), target);
+        final offset = (source.byteForTime(300) ~/ 192) * 192;
+        expect(
+          (await fetch(proxy.uri)).$3,
+          Uint8List.sublistView(plain, offset),
+        );
+      } finally {
+        await proxy.stop();
+        fetcher.close();
+        await source.stop();
+      }
+    });
+  });
 
   group('fetcher time seek (plan 61)', () {
     test('openContentAtTime parses the mapping header', () async {

@@ -400,7 +400,11 @@ class DtcpPlaybackEngine implements PlaybackEngine {
 }
 
 class _DtcpPlaybackSession
-    implements PlaybackSession, LiveBankProbe, UpstreamSuspendable {
+    implements
+        PlaybackSession,
+        LiveBankProbe,
+        UpstreamSuspendable,
+        TimeSeekSession {
   _DtcpPlaybackSession(
     this._proxy,
     this._keySource,
@@ -422,6 +426,12 @@ class _DtcpPlaybackSession
   /// itself answers null outside live viewing.
   @override
   double? get liveBankSeconds => _proxy.liveBankSeconds;
+
+  @override
+  Future<Duration> seekRecording(
+    Duration target,
+    Future<void> Function() detach,
+  ) => _proxy.seekRecording(target, detach);
 
   /// Drops the upstream stream and the AKE session at once
   /// (fork import, mod.15): the proxy cut first, so nothing

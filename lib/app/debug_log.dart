@@ -42,6 +42,7 @@ class DebugSettings {
       DiagCategory.reservation,
       DiagCategory.autoRecord,
       DiagCategory.regzaEpg,
+      DiagCategory.genericRecording,
     },
   });
 
@@ -128,6 +129,7 @@ String diagCategoryLabel(DiagCategory category) => switch (category) {
   DiagCategory.reservation => '録画予約 (宛先・録画先の記憶)',
   DiagCategory.autoRecord => 'おまかせ録画',
   DiagCategory.regzaEpg => 'REGZA 番組表',
+  DiagCategory.genericRecording => '汎用 DTCP-IP 録画再生',
 };
 
 /// Appends diagnostics lines to timestamped files under

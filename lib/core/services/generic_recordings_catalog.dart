@@ -1,7 +1,6 @@
 /// The recordings list walk for generic DTCP-IP devices
-/// (docs/generic-dtcp-live-design.md section 0, amended
-/// 2026-12-29: the recordings list is in scope, playback is
-/// not).
+/// (docs/generic-dtcp-live-design.md section 0), and the choice
+/// of what to play from a listed recording (section 9).
 ///
 /// The recordings library shares the ContentDirectory tree
 /// with the live bands, and its shape differs per maker: on
@@ -22,6 +21,7 @@ library;
 import '../errors.dart';
 import '../models/device.dart';
 import '../models/didl.dart';
+import '../models/title.dart';
 import '../parsing/didl.dart';
 import '../transport/soap_transport.dart';
 import 'interfaces.dart';
@@ -91,6 +91,29 @@ Future<DidlContainer?> findRecordingsContainer(
     if (leaf.$2 > best.$2) best = leaf;
   }
   return best.$1;
+}
+
+/// The resource a listed recording plays from: its original
+/// among the DTCP-IP ones, or null when it offers none.
+TitleRes? genericRecordingRes(DidlItem item) => [
+  for (final res in item.res)
+    if (res.protocolInfo.toLowerCase().contains('application/x-dtcp1')) res,
+].originalRes;
+
+final RegExp _timeSeekOperation = RegExp(r'DLNA\.ORG_OP=1[01]');
+
+/// The recording's length when it can only be moved by time: the
+/// device advertises the DLNA time seek but no cleartext size, so
+/// the byte-based seek has nothing to work from. Null otherwise.
+Duration? genericTimeSeekDuration(TitleRes res) {
+  final duration = res.duration;
+  if (res.cleartextSize != null ||
+      duration == null ||
+      duration <= Duration.zero ||
+      !_timeSeekOperation.hasMatch(res.protocolInfo)) {
+    return null;
+  }
+  return duration;
 }
 
 /// GenericRecordingsCatalogService implementation: describe
