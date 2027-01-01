@@ -299,7 +299,7 @@ class SelectedDeviceKindNotifier extends Notifier<SelectedDeviceKind> {
     final store = ref.watch(keyValueStoreProvider);
     Future.microtask(() async {
       final value = await store.read(_key);
-      if (_selectionMade || value == null) return;
+      if (!ref.mounted || _selectionMade || value == null) return;
       for (final kind in SelectedDeviceKind.values) {
         if (kind != SelectedDeviceKind.nasne && kind.name == value) {
           state = kind;

@@ -769,6 +769,7 @@ class BackgroundIdleReleaseMinutesNotifier extends Notifier<int> {
     final store = ref.watch(keyValueStoreProvider);
     Future.microtask(() async {
       final value = await store.read(_key);
+      if (!ref.mounted) return;
       // A viewer decision in this session wins over a late
       // restore, and a corrupt stored value reads as the
       // default rather than disabling the release.
@@ -1205,6 +1206,7 @@ class DebugSettingsNotifier extends Notifier<DebugSettings> {
       final master = await store.read(_masterKey);
       final categories = await store.read(_categoriesKey);
       final knownCategories = await store.read(_knownCategoriesKey);
+      if (!ref.mounted) return;
       state = DebugSettings(
         master: master == 'true',
         categories: DebugSettings.decodeCategories(
