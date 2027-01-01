@@ -19,7 +19,7 @@ library;
 const String appVersionName = '1.6.1';
 
 /// Build number from pubspec.yaml (`version:`), e.g. `17`.
-const int appBuildNumber = 88;
+const int appBuildNumber = 89;
 
 /// How the settings screen presents the version.
 const String appVersionLabel = 'バージョン $appVersionName (ビルド $appBuildNumber)';

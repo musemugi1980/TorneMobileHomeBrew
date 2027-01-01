@@ -72,7 +72,6 @@ import 'channel_badge.dart';
 import 'epg_title_badges.dart';
 import 'error_messages.dart';
 import 'format.dart';
-import 'generic_dtcp_device_screen.dart';
 import 'generic_titles_screen.dart';
 import 'pixela_titles_screen.dart';
 import 'playback_launcher.dart';

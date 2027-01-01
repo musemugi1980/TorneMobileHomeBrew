@@ -87,6 +87,11 @@ enum DiagCategory {
   /// the chosen resource's seek capabilities, start / end, and time-only
   /// seeks (docs/generic-dtcp-live-design.md section 9).
   genericRecording,
+
+  /// The home of a generic DTCP-IP device: opening, refreshing
+  /// and closing it, and the outcome of each card's fetch
+  /// (docs/generic-dtcp-live-design.md section 10).
+  genericHome,
 }
 
 /// A category-filtered diagnostics sink handle.

@@ -1044,6 +1044,18 @@ void invalidateDeviceData(WidgetRef ref, RegisteredNasne reg) {
   ref.invalidate(liveChannelsProvider(reg));
 }
 
+/// Invalidates what a generic DTCP-IP device's home shows; its
+/// refresh actions use this. The ネットdeナビ providers only
+/// ever run for REGZA units.
+void invalidateGenericDeviceData(WidgetRef ref, RegisteredGenericDtcp reg) {
+  ref.invalidate(genericLiveChannelsProvider(reg));
+  ref.invalidate(genericRecordingsProvider(reg));
+  if (reg.isRegza) {
+    ref.invalidate(regzaNaviHasCredentialsProvider(reg));
+    ref.invalidate(regzaSchedulesProvider(reg));
+  }
+}
+
 /// Drops the shared HTTP client and refreshes every registered
 /// unit's data (plan 175): after the network path changes under
 /// the app — the Tailscale VPN coming up is the case this serves
