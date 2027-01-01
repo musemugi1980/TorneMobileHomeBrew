@@ -32,7 +32,7 @@ void main() {
         return http.Response(
           _fixture('upnp_description_dbrt1007.xml'),
           200,
-          headers: {'content-type': 'text/xml'},
+          headers: {'content-type': 'text/xml; charset=utf-8'},
         );
       }
       return http.Response('not found', 404);
@@ -55,7 +55,7 @@ void main() {
         return http.Response(
           _fixture('upnp_description_xa401.xml'),
           200,
-          headers: {'content-type': 'text/xml'},
+          headers: {'content-type': 'text/xml; charset=utf-8'},
         );
       }
       return http.Response('not found', 404);

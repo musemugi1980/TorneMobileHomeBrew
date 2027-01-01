@@ -131,7 +131,11 @@ void main() {
       );
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
-      await tester.ensureVisible(find.text('再生画質'));
+      await tester.scrollUntilVisible(
+        find.text('再生画質'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
       await tester.pump();
     }
 
