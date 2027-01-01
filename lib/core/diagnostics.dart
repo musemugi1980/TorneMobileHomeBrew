@@ -83,8 +83,8 @@ enum DiagCategory {
   /// regza-reservation-design.md, EPG phase).
   regzaEpg,
 
-  /// Recording playback on generic DTCP-IP devices: the chosen
-  /// resource's seek capabilities, start / end, and time-only
+  /// Recordings on generic DTCP-IP devices: folder listings,
+  /// the chosen resource's seek capabilities, start / end, and time-only
   /// seeks (docs/generic-dtcp-live-design.md section 9).
   genericRecording,
 }

@@ -872,6 +872,33 @@ final genericRecordingsProvider =
           ref.watch(genericRecordingsCatalogProvider(reg)).listRecordings(),
     );
 
+/// One folder of a generic DTCP-IP device's recordings (the
+/// folder view of the titles tab). Dropped when its screen
+/// closes, so opening a folder always shows its current content.
+final genericRecordingsFolderProvider = FutureProvider.autoDispose
+    .family<DidlDocument, (RegisteredGenericDtcp, String)>((ref, key) async {
+      final (registration, folderId) = key;
+      final log = ref.read(diagLogProvider);
+      try {
+        final page = await ref
+            .watch(genericRecordingsCatalogProvider(registration))
+            .browseFolder(folderId);
+        log(
+          DiagCategory.genericRecording,
+          'folder: root=${folderId == genericRecordingsRootId} '
+          'folders=${page.containers.length} items=${page.items.length}',
+        );
+        return page;
+      } catch (e) {
+        log(
+          DiagCategory.genericRecording,
+          'folder failed: '
+          '${e is NasneError ? '${e.category.name} ${e.code ?? ''}' : e.runtimeType}',
+        );
+        rethrow;
+      }
+    });
+
 /// A generic DTCP-IP device's live bands and channels
 /// (docs/generic-dtcp-live-design.md section 4). When the
 /// catalog had to walk for them, the found band locations

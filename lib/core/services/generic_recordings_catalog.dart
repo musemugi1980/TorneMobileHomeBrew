@@ -116,6 +116,9 @@ Duration? genericTimeSeekDuration(TitleRes res) {
   return duration;
 }
 
+/// The ContentDirectory root, where the folder view starts.
+const String genericRecordingsRootId = '0';
+
 /// GenericRecordingsCatalogService implementation: describe
 /// the registered device afresh, walk to the recordings
 /// container, and read it fully (all pages).
@@ -131,8 +134,7 @@ class BrowseGenericRecordingsCatalogService
   final GenericDtcpDiscoveryService discovery;
   final SoapTransport _soap;
 
-  @override
-  Future<List<DidlItem>> listRecordings() async {
+  Future<DlnaMetadataService> _metadata() async {
     final device =
         await discovery.describe(Uri.parse(registration.descriptionUrl));
     final cdsUrl = device.controlUrl(contentDirectoryServiceType);
@@ -142,7 +144,28 @@ class BrowseGenericRecordingsCatalogService
         'ContentDirectory service is missing',
       );
     }
-    final metadata = DlnaMetadataService(soap: _soap, controlUrl: cdsUrl);
+    return DlnaMetadataService(soap: _soap, controlUrl: cdsUrl);
+  }
+
+  @override
+  Future<DidlDocument> browseFolder(String folderId) async {
+    final full = await (await _metadata()).browse(folderId);
+    final bands = {for (final band in registration.liveBands) band.containerId};
+    return DidlDocument(
+      containers: [
+        for (final container in full.containers)
+          if (!bands.contains(container.id)) container,
+      ],
+      items: [
+        for (final item in full.items)
+          if (!isLiveChannelItem(item)) item,
+      ],
+    );
+  }
+
+  @override
+  Future<List<DidlItem>> listRecordings() async {
+    final metadata = await _metadata();
     final container = await findRecordingsContainer(metadata);
     if (container == null) return const [];
     final full = await metadata.browse(container.id);

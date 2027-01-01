@@ -260,13 +260,18 @@ abstract interface class LiveCatalogService {
 }
 
 /// The recordings list of a generic DTCP-IP device
-/// (docs/generic-dtcp-live-design.md section 0, amended
-/// 2026-12-29). Listing only: playing a recording back is
-/// not part of this boundary.
+/// (docs/generic-dtcp-live-design.md sections 0 and 9).
+/// Listing only: playing a recording back is not part of this
+/// boundary.
 abstract interface class GenericRecordingsCatalogService {
   /// All recordings in the device's all-recordings
   /// container, in the device's order.
   Future<List<DidlItem>> listRecordings();
+
+  /// The folders and recordings directly inside [folderId], in
+  /// the device's order, without live channels and the known
+  /// live bands.
+  Future<DidlDocument> browseFolder(String folderId);
 }
 
 /// DLNA ContentDirectory Browse (plan 12.1) and the programme

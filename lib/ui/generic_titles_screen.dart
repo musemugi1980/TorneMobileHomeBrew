@@ -15,18 +15,77 @@ import 'playback_launcher.dart';
 import 'player_screen.dart';
 import 'widgets.dart';
 
-/// The recordings list body the titles tab embeds for a
-/// generic DTCP-IP device.
-class GenericTitlesBody extends ConsumerStatefulWidget {
+/// Every recording of a generic DTCP-IP device in one list.
+class GenericTitlesBody extends ConsumerWidget {
   const GenericTitlesBody({super.key, required this.registration});
 
   final RegisteredGenericDtcp registration;
 
   @override
-  ConsumerState<GenericTitlesBody> createState() => _GenericTitlesBodyState();
+  Widget build(BuildContext context, WidgetRef ref) {
+    final provider = genericRecordingsProvider(registration);
+    return asyncSection(
+      ref.watch(provider),
+      (items) => _RecordingsList(
+        registration: registration,
+        items: items,
+        onReload: () => ref.invalidate(provider),
+        onRefresh: () => ref.refresh(provider.future),
+      ),
+      onRetry: () => ref.invalidate(provider),
+    );
+  }
 }
 
-class _GenericTitlesBodyState extends ConsumerState<GenericTitlesBody> {
+/// One folder of the device's own recordings tree.
+class GenericFolderBody extends ConsumerWidget {
+  const GenericFolderBody({
+    super.key,
+    required this.registration,
+    this.folderId = genericRecordingsRootId,
+  });
+
+  final RegisteredGenericDtcp registration;
+  final String folderId;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final provider = genericRecordingsFolderProvider((registration, folderId));
+    return asyncSection(
+      ref.watch(provider),
+      (page) => _RecordingsList(
+        registration: registration,
+        folders: page.containers,
+        items: page.items,
+        onReload: () => ref.invalidate(provider),
+        onRefresh: () => ref.refresh(provider.future),
+      ),
+      onRetry: () => ref.invalidate(provider),
+    );
+  }
+}
+
+/// Folders, then recordings; a folder opens, a recording plays.
+class _RecordingsList extends ConsumerStatefulWidget {
+  const _RecordingsList({
+    required this.registration,
+    this.folders = const [],
+    required this.items,
+    required this.onReload,
+    required this.onRefresh,
+  });
+
+  final RegisteredGenericDtcp registration;
+  final List<DidlContainer> folders;
+  final List<DidlItem> items;
+  final VoidCallback onReload;
+  final Future<void> Function() onRefresh;
+
+  @override
+  ConsumerState<_RecordingsList> createState() => _RecordingsListState();
+}
+
+class _RecordingsListState extends ConsumerState<_RecordingsList> {
   /// The recording whose playback is starting; taps are ignored
   /// meanwhile, so two starts never compete for the device.
   String? _startingId;
@@ -96,38 +155,51 @@ class _GenericTitlesBodyState extends ConsumerState<GenericTitlesBody> {
     }
   }
 
+  void _openFolder(DidlContainer folder) {
+    if (_startingId != null) return;
+    Navigator.push(
+      context,
+      MaterialPageRoute<void>(
+        builder: (_) => Scaffold(
+          appBar: AppBar(title: Text(folder.title)),
+          body: GenericFolderBody(
+            registration: widget.registration,
+            folderId: folder.id,
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final registration = widget.registration;
-    final recordings = ref.watch(genericRecordingsProvider(registration));
-    return asyncSection(
-      recordings,
-      (items) {
-        if (items.isEmpty) {
-          return EmptyView(
-            message: '録画がありません',
-            onReload: () =>
-                ref.invalidate(genericRecordingsProvider(registration)),
+    final folders = widget.folders;
+    final items = widget.items;
+    if (folders.isEmpty && items.isEmpty) {
+      return EmptyView(message: '録画がありません', onReload: widget.onReload);
+    }
+    return RefreshIndicator(
+      onRefresh: widget.onRefresh,
+      child: ListView.builder(
+        itemCount: folders.length + items.length,
+        itemBuilder: (context, index) {
+          if (index < folders.length) {
+            final folder = folders[index];
+            return ListTile(
+              leading: const Icon(Icons.folder_outlined),
+              title: Text(folder.title),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => _openFolder(folder),
+            );
+          }
+          final item = items[index - folders.length];
+          return _RecordingRow(
+            item: item,
+            starting: item.id == _startingId,
+            onTap: () => _play(item),
           );
-        }
-        return RefreshIndicator(
-          onRefresh: () async {
-            ref.invalidate(genericRecordingsProvider(registration));
-            await ref.read(genericRecordingsProvider(registration).future);
-          },
-          child: ListView.builder(
-            itemCount: items.length,
-            itemBuilder: (context, index) =>
-                _RecordingRow(
-                  item: items[index],
-                  starting: items[index].id == _startingId,
-                  onTap: () => _play(items[index]),
-                ),
-          ),
-        );
-      },
-      onRetry: () =>
-          ref.invalidate(genericRecordingsProvider(registration)),
+        },
+      ),
     );
   }
 }
@@ -173,18 +245,45 @@ class _RecordingRow extends StatelessWidget {
   }
 }
 
-/// The full-screen recordings list for a generic DTCP-IP
-/// device (the titles tab's branch).
-class GenericTitlesScreen extends StatelessWidget {
+/// The titles tab for a generic DTCP-IP device: every recording
+/// in one list, or the device's own folders.
+class GenericTitlesScreen extends StatefulWidget {
   const GenericTitlesScreen({super.key, required this.registration});
 
   final RegisteredGenericDtcp registration;
 
   @override
+  State<GenericTitlesScreen> createState() => _GenericTitlesScreenState();
+}
+
+class _GenericTitlesScreenState extends State<GenericTitlesScreen> {
+  bool _byFolder = false;
+
+  @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('録画済み')),
-      body: GenericTitlesBody(registration: registration),
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.all(8),
+            child: SegmentedButton<bool>(
+              segments: const [
+                ButtonSegment(value: false, label: Text('すべて')),
+                ButtonSegment(value: true, label: Text('フォルダ')),
+              ],
+              selected: {_byFolder},
+              onSelectionChanged: (selection) =>
+                  setState(() => _byFolder = selection.first),
+            ),
+          ),
+          Expanded(
+            child: _byFolder
+                ? GenericFolderBody(registration: widget.registration)
+                : GenericTitlesBody(registration: widget.registration),
+          ),
+        ],
+      ),
     );
   }
 }

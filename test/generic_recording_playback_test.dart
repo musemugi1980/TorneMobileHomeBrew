@@ -71,6 +71,16 @@ Future<void> _pump(WidgetTester tester, _Engine engine, DidlItem item) =>
           playbackEngineProvider.overrideWithValue(engine),
           keyValueStoreProvider.overrideWithValue(InMemoryKeyValueStore()),
           genericRecordingsProvider.overrideWith((ref, reg) async => [item]),
+          genericRecordingsFolderProvider.overrideWith(
+            (ref, key) async => key.$2 == genericRecordingsRootId
+                ? const DidlDocument(
+                    containers: [
+                      DidlContainer(id: 'series', parentId: '0', title: '番組名'),
+                    ],
+                    items: [],
+                  )
+                : DidlDocument(containers: const [], items: [item]),
+          ),
         ],
         child: const MaterialApp(
           home: GenericTitlesScreen(registration: _registration),
@@ -127,6 +137,26 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('資格情報が必要です'), findsOneWidget);
     expect(find.byType(CircularProgressIndicator), findsNothing);
+  });
+
+  testWidgets('a recording plays from inside a folder', (tester) async {
+    final engine = _Engine()..gate.complete();
+    await _pump(tester, engine, _item([_res()]));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('フォルダ'));
+    await tester.pumpAndSettle();
+    expect(find.text('録画した番組'), findsNothing);
+    await tester.tap(find.text('番組名'));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(AppBar, '番組名'), findsOneWidget);
+    await tester.tap(find.text('録画した番組'));
+    await tester.pumpAndSettle();
+    expect(engine.starts, hasLength(1));
+    await tester.tap(find.text('閉じる'));
+    await tester.pumpAndSettle();
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('番組名'), findsOneWidget);
   });
 
   testWidgets('a recording without a DTCP-IP resource says so', (tester) async {

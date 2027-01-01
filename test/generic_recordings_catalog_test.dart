@@ -96,6 +96,7 @@ BrowseGenericRecordingsCatalogService _service(
   required String host,
   required String udn,
   required String descriptionUrl,
+  List<GenericLiveBandRef> liveBands = const [],
 }) {
   return BrowseGenericRecordingsCatalogService(
     registration: RegisteredGenericDtcp(
@@ -105,6 +106,7 @@ BrowseGenericRecordingsCatalogService _service(
       modelName: 'test',
       manufacturer: 'test',
       descriptionUrl: descriptionUrl,
+      liveBands: liveBands,
     ),
     discovery: SsdpDiscoveryService(client: client),
     soap: SoapTransport(client: client),
@@ -179,6 +181,53 @@ void main() {
 
     expect(recordings, hasLength(2));
     expect(recordings.last.title, '録画した番組その2');
+  });
+
+  test('a folder lists the device order without the live bands', () async {
+    final client = _client(
+      descriptionFixture: 'upnp_description_xa401.xml',
+      pages: {
+        '0': _fixture('didl_xa401_root.xml'),
+        '0/rec': _recordingsDidl,
+        '0/tb': _fixture('didl_xa401_tb.xml'),
+      },
+    );
+    final service = _service(
+      client,
+      host: '192.0.2.30',
+      udn: 'uuid:7e0ee826-1cb4-11e2-8dfc-A4DE26292E54',
+      descriptionUrl: 'http://192.0.2.30/description.xml',
+      liveBands: const [
+        GenericLiveBandRef(containerId: '0/tb', title: '地上デジタル'),
+        GenericLiveBandRef(containerId: '0/bs', title: 'ＢＳデジタル'),
+      ],
+    );
+
+    final root = await service.browseFolder(genericRecordingsRootId);
+    expect(root.containers.map((c) => c.id), ['0/rec', '0/remux']);
+    expect(root.items, isEmpty);
+    expect((await service.browseFolder('0/rec')).items, hasLength(2));
+    // Live channels never show up as recordings.
+    expect((await service.browseFolder('0/tb')).items, isEmpty);
+  });
+
+  test('a REGZA folder keeps its series folders', () async {
+    const id = 'root/video/RD_00020000/RD_00020001/';
+    final service = _service(
+      _client(
+        descriptionFixture: 'upnp_description_dbrt1007.xml',
+        pages: {id: _fixture('didl_dbrt1007_recordings.xml')},
+      ),
+      host: '192.0.2.40',
+      udn: 'uuid:dbrt1007-test',
+      descriptionUrl: 'http://192.0.2.40:55247/dms/',
+    );
+    final page = await service.browseFolder(id);
+    expect(page.containers.map((c) => c.title).take(3), [
+      'すべて',
+      'ジャンル',
+      'ワンピース',
+    ]);
   });
 
   test('a device with no recordings leaf yields an empty list',
