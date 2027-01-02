@@ -1,7 +1,6 @@
 /// The recordings list walk for generic DTCP-IP devices
-/// (docs/generic-dtcp-live-design.md section 0, amended
-/// 2026-12-29: the recordings list is in scope, playback is
-/// not).
+/// (docs/generic-dtcp-live-design.md section 0), and the choice
+/// of what to play from a listed recording (section 9).
 ///
 /// The recordings library shares the ContentDirectory tree
 /// with the live bands, and its shape differs per maker: on
@@ -22,6 +21,7 @@ library;
 import '../errors.dart';
 import '../models/device.dart';
 import '../models/didl.dart';
+import '../models/title.dart';
 import '../parsing/didl.dart';
 import '../transport/soap_transport.dart';
 import 'interfaces.dart';
@@ -93,6 +93,32 @@ Future<DidlContainer?> findRecordingsContainer(
   return best.$1;
 }
 
+/// The resource a listed recording plays from: its original
+/// among the DTCP-IP ones, or null when it offers none.
+TitleRes? genericRecordingRes(DidlItem item) => [
+  for (final res in item.res)
+    if (res.protocolInfo.toLowerCase().contains('application/x-dtcp1')) res,
+].originalRes;
+
+final RegExp _timeSeekOperation = RegExp(r'DLNA\.ORG_OP=1[01]');
+
+/// The recording's length when it can only be moved by time: the
+/// device advertises the DLNA time seek but no cleartext size, so
+/// the byte-based seek has nothing to work from. Null otherwise.
+Duration? genericTimeSeekDuration(TitleRes res) {
+  final duration = res.duration;
+  if (res.cleartextSize != null ||
+      duration == null ||
+      duration <= Duration.zero ||
+      !_timeSeekOperation.hasMatch(res.protocolInfo)) {
+    return null;
+  }
+  return duration;
+}
+
+/// The ContentDirectory root, where the folder view starts.
+const String genericRecordingsRootId = '0';
+
 /// GenericRecordingsCatalogService implementation: describe
 /// the registered device afresh, walk to the recordings
 /// container, and read it fully (all pages).
@@ -108,8 +134,7 @@ class BrowseGenericRecordingsCatalogService
   final GenericDtcpDiscoveryService discovery;
   final SoapTransport _soap;
 
-  @override
-  Future<List<DidlItem>> listRecordings() async {
+  Future<DlnaMetadataService> _metadata() async {
     final device =
         await discovery.describe(Uri.parse(registration.descriptionUrl));
     final cdsUrl = device.controlUrl(contentDirectoryServiceType);
@@ -119,7 +144,28 @@ class BrowseGenericRecordingsCatalogService
         'ContentDirectory service is missing',
       );
     }
-    final metadata = DlnaMetadataService(soap: _soap, controlUrl: cdsUrl);
+    return DlnaMetadataService(soap: _soap, controlUrl: cdsUrl);
+  }
+
+  @override
+  Future<DidlDocument> browseFolder(String folderId) async {
+    final full = await (await _metadata()).browse(folderId);
+    final bands = {for (final band in registration.liveBands) band.containerId};
+    return DidlDocument(
+      containers: [
+        for (final container in full.containers)
+          if (!bands.contains(container.id)) container,
+      ],
+      items: [
+        for (final item in full.items)
+          if (!isLiveChannelItem(item)) item,
+      ],
+    );
+  }
+
+  @override
+  Future<List<DidlItem>> listRecordings() async {
+    final metadata = await _metadata();
     final container = await findRecordingsContainer(metadata);
     if (container == null) return const [];
     final full = await metadata.browse(container.id);

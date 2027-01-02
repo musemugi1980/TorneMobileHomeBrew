@@ -393,6 +393,7 @@ class ShowSubchannelsNotifier extends Notifier<bool> {
     final store = ref.watch(keyValueStoreProvider);
     Future.microtask(() async {
       final value = await store.read(_key);
+      if (!ref.mounted) return;
       if (value != null && value == 'true' && !state) state = true;
     });
     return false;
@@ -422,6 +423,7 @@ class HiddenEpgGenresNotifier extends Notifier<Set<int>> {
     final store = ref.watch(keyValueStoreProvider);
     Future.microtask(() async {
       final restored = decode(await store.read(_key));
+      if (!ref.mounted) return;
       if (restored.isNotEmpty && state.isEmpty) state = restored;
     });
     return const {};
@@ -731,6 +733,7 @@ class PlaybackBufferNotifier extends Notifier<int> {
     final store = ref.watch(keyValueStoreProvider);
     Future.microtask(() async {
       final value = await store.read(_key);
+      if (!ref.mounted) return;
       state = parsePlaybackBufferSeconds(value);
     });
     return playbackBufferStandardSeconds;
@@ -766,6 +769,7 @@ class BackgroundIdleReleaseMinutesNotifier extends Notifier<int> {
     final store = ref.watch(keyValueStoreProvider);
     Future.microtask(() async {
       final value = await store.read(_key);
+      if (!ref.mounted) return;
       // A viewer decision in this session wins over a late
       // restore, and a corrupt stored value reads as the
       // default rather than disabling the release.
@@ -843,6 +847,7 @@ class DeinterlaceModeNotifier extends Notifier<DeinterlaceMode> {
     final store = ref.watch(keyValueStoreProvider);
     Future.microtask(() async {
       final value = await store.read(_key);
+      if (!ref.mounted) return;
       state = parseDeinterlaceMode(value);
     });
     return DeinterlaceMode.auto;
@@ -1201,6 +1206,7 @@ class DebugSettingsNotifier extends Notifier<DebugSettings> {
       final master = await store.read(_masterKey);
       final categories = await store.read(_categoriesKey);
       final knownCategories = await store.read(_knownCategoriesKey);
+      if (!ref.mounted) return;
       state = DebugSettings(
         master: master == 'true',
         categories: DebugSettings.decodeCategories(

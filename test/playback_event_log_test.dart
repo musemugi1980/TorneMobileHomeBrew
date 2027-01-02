@@ -122,7 +122,7 @@ void main() {
       await log.flush();
       final files = await collectDebugLogFiles(dir);
       expect(
-        files.map((f) => f.path.split('/').last),
+        files.map(debugLogFileName),
         contains('playback_events.log'),
       );
     });

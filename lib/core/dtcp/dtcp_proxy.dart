@@ -68,6 +68,7 @@ class TimeSeekResponse {
     required this.response,
     required this.startByte,
     this.startSeconds,
+    this.reportedSeconds,
     this.totalBytes,
     this.totalSeconds,
   });
@@ -81,8 +82,16 @@ class TimeSeekResponse {
   /// sent no mapping header (it ignored the seek).
   final int startByte;
 
-  /// The npt start the source reports, when it sent one.
+  /// The npt start the source reports beside [startByte]: one
+  /// point of the time<->byte map. Null when the source sent no
+  /// byte position, so a time alone can never be learned as
+  /// "this time is byte 0".
   final double? startSeconds;
+
+  /// The npt start the source reports, with or without a byte
+  /// position. Only the time-only seek ([DtcpProxy.seekRecording])
+  /// may rely on it.
+  final double? reportedSeconds;
 
   /// The source-reported total plaintext size, when sent.
   final int? totalBytes;
@@ -232,6 +241,22 @@ class DtcpMediaFetcher {
     r'bytes=(\d+)-(\d+)/(\d+)',
   );
 
+  static final RegExp _timeSeekStartPattern = RegExp(
+    r'npt\s*=\s*((?:[0-9]+:[0-9]+:)?[0-9]+(?:\.[0-9]+)?)\s*-',
+    caseSensitive: false,
+  );
+
+  /// The start time of a TimeSeekRange header that may lack the
+  /// byte mapping, in either npt form (`10.4` / `0:00:10.4`).
+  static double? timeSeekStart(String? header) {
+    if (header == null) return null;
+    final match = _timeSeekStartPattern.firstMatch(header);
+    if (match == null) return null;
+    return match[1]!
+        .split(':')
+        .fold<double>(0, (value, part) => value * 60 + double.parse(part));
+  }
+
   /// Opens the GET response for a DLNA time seek (plan 61): the
   /// source starts the PCP stream at its own byte position for
   /// [seconds] and declares the mapping in the response's
@@ -262,7 +287,8 @@ class DtcpMediaFetcher {
         '${contentUrl.host}:${contentUrl.port} -> '
         '${response.statusCode} in ${stopwatch.elapsedMilliseconds} ms',
       );
-      if (response.statusCode != HttpStatus.ok) {
+      if (response.statusCode != HttpStatus.ok &&
+          response.statusCode != HttpStatus.partialContent) {
         await response.drain<void>();
         throw NasneError.http(response.statusCode, 'dtcp:http');
       }
@@ -274,13 +300,20 @@ class DtcpMediaFetcher {
           ? null
           : _timeSeekBytesPattern.firstMatch(header);
       if (npt == null || bytes == null) {
-        // The source ignored the seek and is streaming from 0.
+        // Without a byte position the stream can only be taken
+        // as starting at 0; a source that reports the time
+        // alone is served by the time-only seek.
+        final reported = timeSeekStart(header);
         diag(
           DiagCategory.network,
-          'time seek: no mapping header in the response; '
-          'assuming a stream from byte 0',
+          'time seek: no byte mapping in the response '
+          '(reported npt=${reported ?? 'none'})',
         );
-        return TimeSeekResponse(response: response, startByte: 0);
+        return TimeSeekResponse(
+          response: response,
+          startByte: 0,
+          reportedSeconds: reported,
+        );
       }
       final startByte = int.parse(bytes.group(1)!);
       final startSeconds = double.parse(npt.group(1)!);
@@ -294,6 +327,7 @@ class DtcpMediaFetcher {
         response: response,
         startByte: startByte,
         startSeconds: startSeconds,
+        reportedSeconds: startSeconds,
         totalBytes: int.parse(bytes.group(3)!),
         totalSeconds: double.parse(npt.group(3)!),
       );
@@ -815,7 +849,13 @@ class DtcpProxy {
   /// stream cannot resume mid-way and a fresh GET would serve
   /// it again from byte 0 into the same queue, corrupting what
   /// the player receives.
-  Future<void> _pump({double? resumeAtSeconds}) async {
+  ///
+  /// [initialResponse] is an already opened content response to
+  /// read instead of issuing the first GET (the time-only seek).
+  Future<void> _pump({
+    double? resumeAtSeconds,
+    HttpClientResponse? initialResponse,
+  }) async {
     final stopwatch = Stopwatch()..start();
     var packets = 0;
     var plainBytes = 0;
@@ -884,7 +924,10 @@ class DtcpProxy {
           'proxy: prefetch started, content GET started',
         );
         final HttpClientResponse response;
-        if (resumeAtSeconds != null) {
+        if (initialResponse != null) {
+          response = initialResponse;
+          initialResponse = null;
+        } else if (resumeAtSeconds != null) {
           final seeked = await _fetcher.openContentAtTime(
             _contentUrl,
             resumeAtSeconds,
@@ -1201,6 +1244,10 @@ class DtcpProxy {
       return;
     }
     _claimed = true;
+    // This handler serves this queue only: a seek or a resume
+    // replaces the field while an old handler may still be
+    // winding down.
+    final queue = _queue;
     _diag(DiagCategory.playback, 'proxy: request #$requestNo from the player');
     final response = request.response;
     // The pump already failed before producing anything: fail
@@ -1222,7 +1269,7 @@ class DtcpProxy {
       // as soon as the pump produces it (prefetched or live).
       await response.flush();
       while (true) {
-        final chunk = await _queue.read();
+        final chunk = await queue.read();
         if (chunk == null) break;
         _servedBytes += chunk.length;
         response.add(chunk);
@@ -1241,13 +1288,15 @@ class DtcpProxy {
       );
       // The player is gone (or the upstream failed through the
       // queue): stop pulling the content.
-      _downstreamGone = true;
-      // A suspension cut the queue under this handler; that
-      // is not the player going away for good, and marking
-      // the session stopped would make the resume a no-op.
-      if (!_upstreamSuspended) _stopRequested = true;
-      _queue.close();
-      await _iterator?.cancel();
+      if (identical(queue, _queue)) {
+        _downstreamGone = true;
+        // A suspension cut the queue under this handler; that
+        // is not the player going away for good, and marking
+        // the session stopped would make the resume a no-op.
+        if (!_upstreamSuspended) _stopRequested = true;
+        _queue.close();
+        await _iterator?.cancel();
+      }
       try {
         await response.close();
       } catch (_) {}
@@ -1262,6 +1311,90 @@ class DtcpProxy {
     // to its own caller, not to the next one in line.
     _suspendResumeChain = run.then((_) {}, onError: (_) {});
     return run;
+  }
+
+  /// How long a time-only seek may take to open, the busy
+  /// retries included.
+  static const Duration recordingSeekTimeout = Duration(seconds: 12);
+
+  /// Moves a recording whose source offers a DLNA time seek but
+  /// no byte positions: the upstream is cut, [detach] releases
+  /// the player, and a new stream opened at [target] is served
+  /// from byte 0 of the next request. Answers the time the
+  /// source says it starts at — zero when it reports none, as
+  /// the stream must then be taken as starting over.
+  ///
+  /// A failure leaves the upstream suspended, so the seek can
+  /// simply be asked again.
+  Future<Duration> seekRecording(
+    Duration target,
+    Future<void> Function() detach,
+  ) async {
+    if (_seekable || _isLive || _isChaseRecording) {
+      throw StateError('not a time-only recording');
+    }
+    var actual = Duration.zero;
+    await _serialiseSuspendResume(() async {
+      void checkStopped() {
+        if (_stopRequested) throw StateError('stopped');
+      }
+
+      checkStopped();
+      // The cut comes before the detach: a player leaving an
+      // active stream would otherwise end the whole session.
+      await _suspendUpstreamNow();
+      await detach();
+      checkStopped();
+      HttpClientResponse? response;
+      if (target > Duration.zero) {
+        final seek = await _openRecordingAt(target);
+        response = seek.response;
+        actual = Duration(
+          milliseconds: ((seek.reportedSeconds ?? 0) * 1000).round(),
+        );
+      }
+      if (_stopRequested) {
+        if (response != null) unawaited(_discardResponse(response));
+        checkStopped();
+      }
+      _upstreamSuspended = false;
+      _queue = _PlaintextQueue();
+      _claimed = false;
+      _downstreamGone = false;
+      _cipherBytes = 0;
+      _producedPlainBytes = 0;
+      _productionSamples.clear();
+      _lastProductionRate = null;
+      _pumpFuture = _pump(initialResponse: response);
+    });
+    return actual;
+  }
+
+  Future<TimeSeekResponse> _openRecordingAt(Duration target) {
+    var abandoned = false;
+    Future<TimeSeekResponse> open() async {
+      for (var attempt = 0; ; attempt++) {
+        if (_stopRequested || abandoned) throw StateError('stopped');
+        try {
+          return await _fetcher.openContentAtTime(
+            _contentUrl,
+            target.inMilliseconds / 1000,
+          );
+        } on NasneError catch (e) {
+          if (!_isBusyRefusal(e) || attempt >= maxBusyRetries) rethrow;
+          await Future<void>.delayed(busyRetryDelays[attempt]);
+        }
+      }
+    }
+
+    return open().timeout(
+      recordingSeekTimeout,
+      onTimeout: () {
+        abandoned = true;
+        _fetcher.resetClient();
+        throw TimeoutException('time seek', recordingSeekTimeout);
+      },
+    );
   }
 
   /// Immediately drops the upstream stream — live, chase and

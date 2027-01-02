@@ -122,7 +122,13 @@ void main() {
         interval: const Duration(milliseconds: 15),
       );
       keepalive.start();
-      await Future<void>.delayed(const Duration(milliseconds: 120));
+      // Wait for the exchanges themselves, not a fixed time: on
+      // a busy machine the ticks arrive late.
+      final waited = Stopwatch()..start();
+      while (device.received < 3 &&
+          waited.elapsed < const Duration(seconds: 10)) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
       await keepalive.stop();
       final atStop = device.received;
       expect(atStop, greaterThanOrEqualTo(3));
@@ -150,7 +156,13 @@ void main() {
         interval: const Duration(milliseconds: 10),
       );
       keepalive.start();
-      await Future<void>.delayed(const Duration(milliseconds: 150));
+      // Wait for the fourth exchange itself, not a fixed time: on
+      // a busy machine the ticks arrive late. The limit only
+      // bounds a genuine failure.
+      final waited = Stopwatch()..start();
+      while (seen.length < 4 && waited.elapsed < const Duration(seconds: 10)) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
       await keepalive.stop();
       expect(seen.length, greaterThanOrEqualTo(4));
       expect(seen[0], seen[1], reason: 'first retry re-sends');

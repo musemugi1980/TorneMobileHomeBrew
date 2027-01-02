@@ -160,7 +160,7 @@ class DebugLogDownloadsExporter {
       try {
         payload.add(
           LogExportFile(
-            name: exportedLogFileName(exportedAt, file.path.split('/').last),
+            name: exportedLogFileName(exportedAt, debugLogFileName(file)),
             bytes: await file.readAsBytes(),
           ),
         );

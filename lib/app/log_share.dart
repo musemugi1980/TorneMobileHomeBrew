@@ -33,6 +33,11 @@ import 'package:path_provider/path_provider.dart';
 /// exactly this subdirectory of the cache dir — nothing else.
 const String logShareStagingDirName = 'tmhb_log_share';
 
+/// The name of [file] without its directory. Directory listings
+/// join paths with `\` on Windows, so splitting on `/` alone
+/// would keep the directory in the name there.
+String debugLogFileName(File file) => file.uri.pathSegments.last;
+
 /// Lists the debug log files under `<store>/debug_logs/`,
 /// oldest first (file names are timestamps, so name order is
 /// chronological). Only `.log` files count; anything else that
@@ -61,7 +66,7 @@ File? latestDebugLogFile(List<File> files) {
   if (files.isEmpty) return null;
   final debugLogs = [
     for (final file in files)
-      if (file.path.split('/').last.startsWith('tmhb-debug-')) file,
+      if (debugLogFileName(file).startsWith('tmhb-debug-')) file,
   ];
   return (debugLogs.isEmpty ? files : debugLogs).last;
 }
@@ -86,7 +91,7 @@ Future<List<File>> stageDebugLogFiles(
   for (final file in files) {
     try {
       staged.add(
-        await file.copy('${staging.path}/${file.path.split('/').last}'),
+        await file.copy('${staging.path}/${debugLogFileName(file)}'),
       );
     } on FileSystemException {
       // Rotation removed the source between listing and copying;

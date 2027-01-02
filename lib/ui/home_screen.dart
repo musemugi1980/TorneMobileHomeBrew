@@ -63,7 +63,17 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     // have (docs/generic-dtcp-live-design.md section 6).
     if (device is SelectedGenericDtcpDevice) {
       return Scaffold(
-        appBar: AppBar(title: const Text('torne mobile HB')),
+        appBar: AppBar(
+          title: const Text('torne mobile HB'),
+          actions: [
+            IconButton(
+              icon: const Icon(Icons.refresh),
+              tooltip: '更新',
+              onPressed: () =>
+                  invalidateGenericDeviceData(ref, device.registration),
+            ),
+          ],
+        ),
         body: GenericDtcpHomeBody(registration: device.registration),
       );
     }

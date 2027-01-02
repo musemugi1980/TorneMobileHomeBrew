@@ -260,13 +260,18 @@ abstract interface class LiveCatalogService {
 }
 
 /// The recordings list of a generic DTCP-IP device
-/// (docs/generic-dtcp-live-design.md section 0, amended
-/// 2026-12-29). Listing only: playing a recording back is
-/// not part of this boundary.
+/// (docs/generic-dtcp-live-design.md sections 0 and 9).
+/// Listing only: playing a recording back is not part of this
+/// boundary.
 abstract interface class GenericRecordingsCatalogService {
   /// All recordings in the device's all-recordings
   /// container, in the device's order.
   Future<List<DidlItem>> listRecordings();
+
+  /// The folders and recordings directly inside [folderId], in
+  /// the device's order, without live channels and the known
+  /// live bands.
+  Future<DidlDocument> browseFolder(String folderId);
 }
 
 /// DLNA ContentDirectory Browse (plan 12.1) and the programme
@@ -290,6 +295,17 @@ abstract interface class MetadataService {
   /// Channel logos of a broadcasting type: serviceId -> PNG bytes.
   /// Services without a logo are absent from the map.
   Future<Map<int, List<int>>> getChannelLogos(int broadcastingType);
+}
+
+/// A session that can move a recording by time alone, for
+/// sources that report no byte positions. The player re-opens
+/// the session's media URI after [seekRecording] completes; the
+/// answer is the time that stream starts at.
+abstract interface class TimeSeekSession {
+  Future<Duration> seekRecording(
+    Duration target,
+    Future<void> Function() detach,
+  );
 }
 
 /// A running playback session (Phase 5): the player reads the

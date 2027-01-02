@@ -121,6 +121,7 @@ class SelectedHostNotifier extends Notifier<String?> {
     final store = ref.watch(keyValueStoreProvider);
     Future.microtask(() async {
       final value = await store.read(_key);
+      if (!ref.mounted) return;
       if (value != null && state == null) state = value;
     });
     return null;
@@ -176,6 +177,7 @@ class SelectedPixelaHostNotifier extends Notifier<String?> {
     final store = ref.watch(keyValueStoreProvider);
     Future.microtask(() async {
       final value = await store.read(_key);
+      if (!ref.mounted) return;
       if (value != null && state == null) state = value;
     });
     return null;
@@ -244,6 +246,7 @@ class SelectedGenericDtcpHostNotifier extends Notifier<String?> {
     final store = ref.watch(keyValueStoreProvider);
     Future.microtask(() async {
       final value = await store.read(_key);
+      if (!ref.mounted) return;
       if (value != null && state == null) state = value;
     });
     return null;
@@ -296,7 +299,7 @@ class SelectedDeviceKindNotifier extends Notifier<SelectedDeviceKind> {
     final store = ref.watch(keyValueStoreProvider);
     Future.microtask(() async {
       final value = await store.read(_key);
-      if (_selectionMade || value == null) return;
+      if (!ref.mounted || _selectionMade || value == null) return;
       for (final kind in SelectedDeviceKind.values) {
         if (kind != SelectedDeviceKind.nasne && kind.name == value) {
           state = kind;
@@ -872,6 +875,33 @@ final genericRecordingsProvider =
           ref.watch(genericRecordingsCatalogProvider(reg)).listRecordings(),
     );
 
+/// One folder of a generic DTCP-IP device's recordings (the
+/// folder view of the titles tab). Dropped when its screen
+/// closes, so opening a folder always shows its current content.
+final genericRecordingsFolderProvider = FutureProvider.autoDispose
+    .family<DidlDocument, (RegisteredGenericDtcp, String)>((ref, key) async {
+      final (registration, folderId) = key;
+      final log = ref.read(diagLogProvider);
+      try {
+        final page = await ref
+            .watch(genericRecordingsCatalogProvider(registration))
+            .browseFolder(folderId);
+        log(
+          DiagCategory.genericRecording,
+          'folder: root=${folderId == genericRecordingsRootId} '
+          'folders=${page.containers.length} items=${page.items.length}',
+        );
+        return page;
+      } catch (e) {
+        log(
+          DiagCategory.genericRecording,
+          'folder failed: '
+          '${e is NasneError ? '${e.category.name} ${e.code ?? ''}' : e.runtimeType}',
+        );
+        rethrow;
+      }
+    });
+
 /// A generic DTCP-IP device's live bands and channels
 /// (docs/generic-dtcp-live-design.md section 4). When the
 /// catalog had to walk for them, the found band locations
@@ -1015,6 +1045,18 @@ void invalidateDeviceData(WidgetRef ref, RegisteredNasne reg) {
   ref.invalidate(titlesProvider(reg));
   ref.invalidate(titleCountsProvider(reg));
   ref.invalidate(liveChannelsProvider(reg));
+}
+
+/// Invalidates what a generic DTCP-IP device's home shows; its
+/// refresh actions use this. The ネットdeナビ providers only
+/// ever run for REGZA units.
+void invalidateGenericDeviceData(WidgetRef ref, RegisteredGenericDtcp reg) {
+  ref.invalidate(genericLiveChannelsProvider(reg));
+  ref.invalidate(genericRecordingsProvider(reg));
+  if (reg.isRegza) {
+    ref.invalidate(regzaNaviHasCredentialsProvider(reg));
+    ref.invalidate(regzaSchedulesProvider(reg));
+  }
 }
 
 /// Drops the shared HTTP client and refreshes every registered

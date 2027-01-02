@@ -466,7 +466,13 @@ void main() {
         keepaliveInterval: const Duration(milliseconds: 25),
       );
       final session = await eng.startLivePlayback(ch, ch.res.single);
-      await Future<void>.delayed(const Duration(milliseconds: 160));
+      // Wait for the exchanges themselves, not a fixed time: on
+      // a busy machine the ticks arrive late.
+      final waited = Stopwatch()..start();
+      while (device.exchangeCount < 3 &&
+          waited.elapsed < const Duration(seconds: 10)) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
       expect(device.exchangeCount, greaterThanOrEqualTo(3));
       // Every exchange verified on the device, so each
       // tick sent a fresh ClientInformation.
